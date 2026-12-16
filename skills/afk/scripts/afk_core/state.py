@@ -8,6 +8,7 @@ notifications.
 import json
 import os
 import pathlib
+import stat
 import tempfile
 import time
 
@@ -21,6 +22,42 @@ def home() -> pathlib.Path:
         # Run through sudo (the Mac lid mode): keep using the real user's folder.
         return pathlib.Path(os.path.expanduser("~" + sudo_user)) / ".afk"
     return pathlib.Path.home() / ".afk"
+
+
+def _sudo_owner():
+    """(uid, gid) of the real user when afk runs through sudo, else None."""
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+        return None
+    try:
+        return int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])
+    except (KeyError, ValueError):
+        return None
+
+
+def _ready_folder() -> pathlib.Path:
+    """afk's folder, created if needed. Under sudo it must be a real folder the
+    user owns, and anything afk creates in it is handed back to the user, so a
+    root run never leaves files the user can't read."""
+    folder = home()
+    owner = _sudo_owner()
+    if owner and not folder.exists():
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chown(folder, *owner)
+    folder.mkdir(parents=True, exist_ok=True)
+    if owner:
+        info = os.lstat(folder)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != owner[0]:
+            raise OSError(f"{folder} isn't a folder owned by the user; not writing to it as root")
+    return folder
+
+
+def _give_back(path) -> None:
+    owner = _sudo_owner()
+    if owner:
+        if isinstance(path, int):
+            os.fchown(path, *owner)
+        else:
+            os.chown(path, *owner, follow_symlinks=False)
 
 
 def _path() -> pathlib.Path:
@@ -37,12 +74,12 @@ def load() -> dict:
 
 
 def save(data: dict) -> None:
-    folder = home()
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = _ready_folder()
     fd, tmp = tempfile.mkstemp(dir=str(folder), prefix=".state-", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, sort_keys=True)
+        _give_back(tmp)
         os.replace(tmp, _path())
     except BaseException:
         try:
@@ -63,10 +100,17 @@ def update(fn):
 def log(message: str) -> None:
     """Append one line to ~/.afk/afk.log. Never raises."""
     try:
-        folder = home()
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = _ready_folder()
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        with open(folder / "afk.log", "a", encoding="utf-8") as f:
+        # Never follow a link: under sudo that would let root append anywhere.
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(folder / "afk.log", flags, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            owner = _sudo_owner()
+            info = os.fstat(f.fileno())
+            if owner and (info.st_nlink != 1 or info.st_uid not in (0, owner[0])):
+                return  # a hard link to some other file: don't write through it as root
+            _give_back(f.fileno())
             f.write(f"{stamp} {message}\n")
     except OSError:
         pass

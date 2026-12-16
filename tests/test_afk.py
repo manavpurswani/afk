@@ -120,6 +120,58 @@ class EnvTests(unittest.TestCase):
         rmtree(d)
 
 
+@unittest.skipUnless(hasattr(os, "geteuid") and hasattr(os, "O_NOFOLLOW"), "POSIX only")
+class SudoStateTests(Isolated):
+    """afk run through sudo (the Mac lid mode), faked: root's euid, the user's SUDO_UID."""
+
+    def as_sudo(self):
+        return mock.patch.multiple(os, geteuid=mock.Mock(return_value=0)), mock.patch.dict(
+            os.environ, {"SUDO_UID": str(os.getuid()), "SUDO_GID": str(os.getgid())})
+
+    def test_files_stay_with_the_user(self):
+        a, b = self.as_sudo()
+        with a, b:
+            state.save({"x": 1})
+            state.log("hello")
+        for name in ("state.json", "afk.log"):
+            self.assertEqual(os.stat(os.path.join(self.home, name)).st_uid, os.getuid())
+        self.assertEqual(state.load(), {"x": 1})
+
+    def test_log_link_is_not_followed(self):
+        target = os.path.join(self.home, "elsewhere")
+        with open(target, "w") as f:
+            f.write("untouched\n")
+        os.symlink(target, os.path.join(self.home, "afk.log"))
+        a, b = self.as_sudo()
+        with a, b:
+            state.log("should not land in the target")
+        with open(target) as f:
+            self.assertEqual(f.read(), "untouched\n")
+
+    def test_log_hard_link_is_not_written_through(self):
+        target = os.path.join(self.home, "elsewhere")
+        with open(target, "w") as f:
+            f.write("untouched\n")
+        os.link(target, os.path.join(self.home, "afk.log"))
+        a, b = self.as_sudo()
+        with a, b:
+            state.log("should not land in the target")
+        with open(target) as f:
+            self.assertEqual(f.read(), "untouched\n")
+
+    def test_linked_folder_is_refused(self):
+        real = tempfile.mkdtemp(prefix="afk-real-")
+        self.addCleanup(shutil.rmtree, real, True)
+        link = self.home + "-link"
+        os.symlink(real, link)
+        self.addCleanup(os.unlink, link)
+        a, b = self.as_sudo()
+        with a, b, mock.patch.dict(os.environ, {"AFK_HOME": link}):
+            with self.assertRaises(OSError):
+                state.save({"x": 1})
+        self.assertEqual(os.listdir(real), [])
+
+
 # ---------------------------------------------------------------- git
 
 class GitTests(Isolated):
