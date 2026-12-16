@@ -153,7 +153,7 @@ The script also works on its own: `python3 skills/afk/scripts/afk.py --help`.
 | Keep-awake holds | `afk back`, the end of the agent's turn, or their timer |
 | Windows lid setting | `afk back`, or the timer |
 | Mac forced lid-close sleep (only if you run the `sudo` command) | its own timer, or `sudo … afk.py lid mac-restore` |
-| `refs/afk/checkpoint` refs | local only; delete with `git update-ref -d refs/afk/checkpoint` |
+| `refs/afk/checkpoint` refs | local only; delete with `git update-ref -d refs/afk/checkpoint`. Untracked files that look like secrets (`.env`, `*.pem`, `id_*` keys, `credentials.json` and similar) are left out |
 | `afk/…` branches | yours to merge or delete |
 | `~/.afk/` | afk's state and log; safe to delete |
 
@@ -166,6 +166,12 @@ afk has no server and collects nothing. It talks to the network only when
 you ask it to: to push an `afk/` branch, to start a cloud or GitHub Actions
 run, or to send your own phone a notification through ntfy (or your own ntfy
 server). The ntfy topic name is random and works like a password.
+
+ntfy messages aren't end-to-end encrypted, and ntfy.sh keeps them for up to
+12 hours. A notification holds the project folder's name, the action the
+agent wants to take, and the end of its last message, with tokens, passwords
+and keys masked first. If that's too much to hand to a public server, run
+your own: `afk remote setup --server https://ntfy.example.com`.
 
 ## What's in this repo
 

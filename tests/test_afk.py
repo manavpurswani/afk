@@ -210,6 +210,26 @@ class GitTests(Isolated):
         self.assertEqual(len(gitops.checkpoints(repo)), 2)
         rmtree(root)
 
+    def test_checkpoint_leaves_out_secret_files(self):
+        root, repo = make_repo()
+        secret_names = [".env", ".env.local", "config/.env.production", "deploy.pem", "id_ed25519",
+                        "credentials.json", "service-account-prod.json", ".npmrc"]
+        kept_names = ["notes.md", ".env.example", "keys.py"]
+        for name in secret_names + kept_names:
+            path = os.path.join(repo, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("SECRET_PASSWORD=x\n" if name in secret_names else "fine\n")
+        r = gitops.checkpoint(repo)
+        self.assertTrue(r["ok"] and r.get("commit"))
+        files = subprocess.run(["git", "show", "--name-only", "--format=", "refs/afk/checkpoint"], cwd=repo,
+                               capture_output=True, text=True).stdout.split()
+        self.assertEqual(sorted(files), sorted(kept_names))
+        # The secret contents were never written into .git at all.
+        blob = subprocess.run(["git", "hash-object", "--stdin"], cwd=repo, input="SECRET_PASSWORD=x\n",
+                              capture_output=True, text=True).stdout.strip()
+        self.assertNotEqual(subprocess.run(["git", "cat-file", "-e", blob], cwd=repo).returncode, 0)
+
     def test_checkpoint_skips_clean_repo_and_non_repo(self):
         root, repo = make_repo()
         self.assertIn("skipped", gitops.checkpoint(repo))

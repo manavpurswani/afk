@@ -43,7 +43,21 @@ def current_branch(cwd) -> str:
     return git(["symbolic-ref", "--short", "-q", "HEAD"], cwd, check=False) or "detached"
 
 
-def snapshot(repo, message, extra_files=None) -> dict:
+# Untracked files that are almost always secrets. Checkpoints leave them out, so
+# a stray key never gets copied into .git just because a turn ended.
+SECRET_FILE = re.compile(
+    r"(^|/)(\.env(\.(?!example$|sample$|template$)[^/]+)?|\.npmrc|\.pypirc|\.netrc|credentials\.json"
+    r"|service[-_]?account[^/]*\.json|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|[^/]+\.(pem|key|p12|pfx|keystore|jks))$",
+    re.I,
+)
+
+
+def untracked_secret_files(repo) -> list:
+    out = git(["ls-files", "--others", "--exclude-standard", "-z"], repo, check=False)
+    return [p for p in out.split("\0") if p and SECRET_FILE.search(p)]
+
+
+def snapshot(repo, message, extra_files=None, skip_secret_files=False) -> dict:
     """Commit the working tree (tracked and untracked, honouring .gitignore) without changing it.
 
     extra_files: {path_in_repo: text} added only to the snapshot.
@@ -60,7 +74,8 @@ def snapshot(repo, message, extra_files=None) -> dict:
         if os.path.exists(real_index):
             shutil.copyfile(real_index, index)
         env = dict(os.environ, GIT_INDEX_FILE=index)
-        git(["add", "-A"], repo, env=env)
+        skip = untracked_secret_files(repo) if skip_secret_files else []
+        git(["add", "-A", "--", ".", *(f":(exclude,literal){p}" for p in skip)], repo, env=env)
         for path, text in (extra_files or {}).items():
             blob = git(["hash-object", "-w", "--stdin"], repo, input_text=text)
             git(["update-index", "--add", "--cacheinfo", f"100644,{blob},{path}"], repo, env=env)
@@ -97,7 +112,8 @@ def checkpoint(cwd) -> dict:
     repo = repo_root(cwd)
     if not repo:
         return {"ok": False, "why": "not a git repo"}
-    snap = snapshot(repo, f"afk checkpoint {time.strftime('%Y-%m-%d %H:%M:%S')} on {current_branch(repo)}")
+    snap = snapshot(repo, f"afk checkpoint {time.strftime('%Y-%m-%d %H:%M:%S')} on {current_branch(repo)}",
+                    skip_secret_files=True)
     if not snap["changed"]:
         return {"ok": True, "skipped": "no changes since the last commit"}
     last = git(["rev-parse", "--verify", "-q", CHECKPOINT_REF], repo, check=False)
