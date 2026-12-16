@@ -444,8 +444,26 @@ class AwayTests(Isolated):
         self.assertIn("workflow_dispatch", text)
         self.assertIn("startsWith(github.ref_name, 'afk/')", text)
         self.assertIn("secrets.ANTHROPIC_API_KEY", text)
-        self.assertNotIn("__PROMPT__", text)
-        self.assertIn('git push origin "HEAD:${{ github.ref_name }}"', text)
+        self.assertNotIn("__", text)
+        # Expressions never go straight into shell commands.
+        for line in text.splitlines():
+            stripped = line.strip()
+            if "${{" in stripped and not stripped.startswith(("#", "if:", "group:", "changed:", "path:")):
+                self.assertRegex(stripped, r"^[A-Z_]+: \$\{\{ [a-z_.A-Z]+ \}\}$", stripped)
+        # The agent job can't push; only the publish job can.
+        work, publish = text.split("\n  publish:\n")
+        self.assertIn("persist-credentials: false", work)
+        self.assertIn("contents: read", work)
+        self.assertNotIn("contents: write", work)
+        self.assertNotIn("github.token", work)
+        self.assertIn("contents: write", publish)
+        self.assertNotIn("npx", publish)
+        # Actions are pinned to commits and the CLIs to versions.
+        for line in text.splitlines():
+            if "uses:" in line:
+                self.assertRegex(line, r"@[0-9a-f]{40} # v")
+        self.assertIn("@anthropic-ai/claude-code@" + away.CLAUDE_CODE_VERSION, text)
+        self.assertIn("@openai/codex@" + away.CODEX_VERSION, text)
 
     def test_codex_prompt_names_branch(self):
         prompt = away.codex_cloud_prompt("afk/1", "https://github.com/a/b.git")

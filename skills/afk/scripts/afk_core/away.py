@@ -40,6 +40,11 @@ def codex_cloud_prompt(branch: str, remote: str) -> str:
 WORKFLOW = """# Added by afk (https://github.com/manavpurswani/afk).
 # Runs an AI agent on an afk/ branch while your computer is off, then opens a pull request.
 # Started only by `afk away --runner actions` (workflow_dispatch). It bills your API key, not a subscription.
+#
+# Two jobs on purpose. The agent job can read the repository but never holds a
+# token that can push: whatever it changes leaves as a patch. The publish job
+# has no agent in it; it applies that patch to a fresh checkout and pushes.
+# Actions and CLIs are pinned. Run `afk actions install` again to update them.
 name: afk
 on:
   workflow_dispatch:
@@ -48,56 +53,97 @@ on:
         description: "claude or codex"
         required: true
         default: "claude"
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 concurrency:
   group: afk-${{ github.ref }}
 jobs:
-  continue:
+  work:
     if: startsWith(github.ref_name, 'afk/')
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      AFK_PROMPT: "__PROMPT__"
+    outputs:
+      changed: ${{ steps.patch.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - name: Write the env file from repository secrets
+      - name: Prepare
         env:
           AFK_ENV_FILE: ${{ secrets.AFK_ENV_FILE }}
         run: |
+          git config user.name "afk"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rev-parse HEAD > "$RUNNER_TEMP/afk-base"
           if [ -n "$AFK_ENV_FILE" ]; then printf '%s\\n' "$AFK_ENV_FILE" > .env; fi
       - name: Continue with Claude Code
         if: inputs.agent == 'claude'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          npx -y @anthropic-ai/claude-code -p "$AFK_PROMPT" --permission-mode acceptEdits \\
+          npx -y @anthropic-ai/claude-code@__CLAUDE_VERSION__ -p "$AFK_PROMPT" --permission-mode acceptEdits \\
             --allowedTools "Bash(git:*),Bash(npm:*),Bash(npx:*),Bash(pnpm:*),Bash(yarn:*),Bash(python3:*),Bash(pytest:*),Read,Edit,Write,Glob,Grep"
       - name: Continue with Codex
         if: inputs.agent == 'codex'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: npx -y @openai/codex exec --sandbox workspace-write "$AFK_PROMPT"
+        run: npx -y @openai/codex@__CODEX_VERSION__ exec --sandbox workspace-write "$AFK_PROMPT"
+      - name: Save the work as a patch
+        id: patch
+        if: always()
+        run: |
+          rm -f .env
+          git add -A
+          git diff --cached --binary "$(cat "$RUNNER_TEMP/afk-base")" > "$RUNNER_TEMP/afk.patch"
+          if [ -s "$RUNNER_TEMP/afk.patch" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.patch.outputs.changed == 'true'
+        with:
+          name: afk-patch
+          path: ${{ runner.temp }}/afk.patch
+          retention-days: 3
+  publish:
+    needs: work
+    if: always() && needs.work.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: afk-patch
+          path: ${{ runner.temp }}
       - name: Commit, push and open a pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
         run: |
-          rm -f .env
+          git apply --index --binary "$RUNNER_TEMP/afk.patch"
           git config user.name "afk"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git diff --cached --quiet || git commit -m "afk: work done while away"
-          git push origin "HEAD:${{ github.ref_name }}"
-          gh pr view --json url >/dev/null 2>&1 || gh pr create --draft --fill --title "afk: ${{ github.ref_name }}" --body "Work an agent did on GitHub Actions while you were away. Read AFK_HANDOFF.md first."
-    env:
-      AFK_PROMPT: "__PROMPT__"
+          git -c core.hooksPath=/dev/null commit -m "afk: work done while away"
+          git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/$BRANCH"
+          gh pr view "$BRANCH" --json url >/dev/null 2>&1 || gh pr create --draft --head "$BRANCH" --fill --title "afk: $BRANCH" --body "Work an agent did on GitHub Actions while you were away. Read AFK_HANDOFF.md first."
 """
+
+# Pinned so a new release can't change what runs with your keys. Both were at
+# least two weeks old when pinned.
+CLAUDE_CODE_VERSION = "2.1.334"
+CODEX_VERSION = "0.172.0"
 
 
 def workflow_text() -> str:
-    return WORKFLOW.replace("__PROMPT__", CONTINUE_PROMPT.replace('"', "'"))
+    return (WORKFLOW.replace("__PROMPT__", CONTINUE_PROMPT.replace('"', "'"))
+            .replace("__CLAUDE_VERSION__", CLAUDE_CODE_VERSION)
+            .replace("__CODEX_VERSION__", CODEX_VERSION))
 
 
 def actions_ready(repo: str) -> dict:

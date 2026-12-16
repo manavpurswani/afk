@@ -81,6 +81,12 @@ production keys, so you can use test keys for unattended runs. For GitHub
 Actions, one command stores the whole file as a repository secret without afk
 ever reading it out: `gh secret set AFK_ENV_FILE < .env`.
 
+The workflow keeps the agent away from anything that can push. The agent runs
+in a job that can only read the repository; its work leaves that job as a
+patch, and a second job with no agent in it commits the patch and opens the
+pull request. Actions are pinned to commits and the agent CLIs to versions.
+The agent does still see your API key and `AFK_ENV_FILE`, so use test keys.
+
 The handoff also refuses to push if the work contains anything that looks
 like a secret, or an env file that isn't gitignored.
 
