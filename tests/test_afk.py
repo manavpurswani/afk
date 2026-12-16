@@ -1,0 +1,505 @@
+"""Tests for afk. Run from the repo root: python3 -m unittest discover -s tests -v
+
+Standard library only. Nothing here talks to the internet: the phone tests use
+a small fake ntfy server on localhost.
+"""
+
+import http.server
+import io
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "skills", "afk", "scripts"))
+
+from afk_core import away, envfiles, gitops, hooks, power, redact, remote, sessions, state  # noqa: E402
+
+SCRIPT = os.path.join(ROOT, "skills", "afk", "scripts", "afk.py")
+ORIGINAL_POLL = remote.poll_reply
+
+
+class Isolated(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="afk-test-home-")
+        self.env = mock.patch.dict(os.environ, {"AFK_HOME": self.home})
+        self.env.start()
+
+    def tearDown(self):
+        for name in ("stay", "turn", "lid"):
+            try:
+                power.stop_hold(name)
+            except Exception:
+                pass
+        self.env.stop()
+        shutil.rmtree(self.home, ignore_errors=True)
+
+
+def make_repo(with_remote=False):
+    root = tempfile.mkdtemp(prefix="afk-test-repo-")
+    repo = os.path.join(root, "work")
+    os.mkdir(repo)
+    run = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+    run("init", "-q", "-b", "main")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "Test")
+    with open(os.path.join(repo, "app.txt"), "w") as f:
+        f.write("one\n")
+    run("add", "-A")
+    run("commit", "-qm", "first")
+    if with_remote:
+        bare = os.path.join(root, "remote.git")
+        run("init", "-q", "--bare", bare, cwd=root)
+        run("remote", "add", "origin", bare)
+        run("push", "-q", "origin", "main")
+    return root, repo
+
+
+# ---------------------------------------------------------------- redaction
+
+class RedactTests(unittest.TestCase):
+    def test_masks_common_secrets(self):
+        samples = [
+            "export STRIPE_SECRET_KEY=sk_live_abcdefghijklmnop",
+            "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'",
+            "git clone https://user:hunter2hunter2@github.com/x/y",
+            "token ghp_abcdefghijklmnopqrstuvwxyz0123",
+            "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz",
+        ]
+        for text in samples:
+            masked = redact.mask(text)
+            self.assertIn("[hidden]", masked, text)
+            for secret in ("sk_live_abc", "hunter2hunter2", "ghp_abc", "sk-proj-abc", "abcdefghijklmnopqrstuvwxyz'"):
+                self.assertNotIn(secret, masked)
+
+    def test_leaves_ordinary_commands(self):
+        for text in ("npm test", "git status", "python3 -m unittest", "ls -la src/auth"):
+            self.assertEqual(redact.mask(text), text)
+            self.assertFalse(redact.looks_secret(text))
+
+    def test_shorten(self):
+        self.assertEqual(redact.shorten("a  b\n c"), "a b c")
+        self.assertTrue(redact.shorten("x" * 500, 50).endswith("…"))
+        self.assertEqual(len(redact.shorten("x" * 500, 50)), 50)
+
+
+# ---------------------------------------------------------------- env files
+
+class EnvTests(unittest.TestCase):
+    def test_names_only_and_live_flag(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, ".env"), "w") as f:
+            f.write("STRIPE_KEY=sk_live_1234567890abcdef\nDB_URL=postgres://localhost/dev\nEMPTY=\n# comment\nexport PROD_TOKEN=abc123\n")
+        with open(os.path.join(d, ".env.example"), "w") as f:
+            f.write("SHOULD_NOT_APPEAR=1\n")
+        found = envfiles.scan(d)
+        names = {i["name"]: i for i in found}
+        self.assertEqual(set(names), {"STRIPE_KEY", "DB_URL", "EMPTY", "PROD_TOKEN"})
+        self.assertTrue(names["STRIPE_KEY"]["looks_live"])
+        self.assertTrue(names["PROD_TOKEN"]["looks_live"])
+        self.assertFalse(names["DB_URL"]["looks_live"])
+        self.assertTrue(names["EMPTY"]["empty"])
+        self.assertNotIn("sk_live", json.dumps(found))
+        shutil.rmtree(d)
+
+
+# ---------------------------------------------------------------- git
+
+class GitTests(Isolated):
+    def test_checkpoint_leaves_working_tree_and_index_alone(self):
+        root, repo = make_repo()
+        with open(os.path.join(repo, "app.txt"), "a") as f:
+            f.write("two\n")
+        with open(os.path.join(repo, "new.txt"), "w") as f:
+            f.write("new\n")
+        subprocess.run(["git", "add", "app.txt"], cwd=repo, check=True)
+        before = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+        r = gitops.checkpoint(repo)
+        self.assertTrue(r["ok"] and r.get("commit"))
+        after = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+        self.assertEqual(before, after)
+        files = subprocess.run(["git", "show", "--name-only", "--format=", "refs/afk/checkpoint"], cwd=repo,
+                               capture_output=True, text=True).stdout.split()
+        self.assertEqual(sorted(files), ["app.txt", "new.txt"])
+        # same content again: skipped; then a change moves the old one to -previous
+        self.assertIn("skipped", gitops.checkpoint(repo))
+        with open(os.path.join(repo, "new.txt"), "a") as f:
+            f.write("more\n")
+        gitops.checkpoint(repo)
+        self.assertEqual(len(gitops.checkpoints(repo)), 2)
+        shutil.rmtree(root)
+
+    def test_checkpoint_skips_clean_repo_and_non_repo(self):
+        root, repo = make_repo()
+        self.assertIn("skipped", gitops.checkpoint(repo))
+        self.assertFalse(gitops.checkpoint(tempfile.mkdtemp())["ok"])
+        shutil.rmtree(root)
+
+    def test_away_branch_pushes_without_switching(self):
+        root, repo = make_repo(with_remote=True)
+        with open(os.path.join(repo, "app.txt"), "a") as f:
+            f.write("half done\n")
+        made = gitops.make_away_branch(repo, "# Handoff\nKeep going.\n", "afk/test")
+        self.assertTrue(made["ok"], made)
+        self.assertEqual(gitops.current_branch(repo), "main")
+        self.assertIn("half done", open(os.path.join(repo, "app.txt")).read())
+        show = subprocess.run(["git", "show", "afk/test:AFK_HANDOFF.md"], cwd=repo, capture_output=True, text=True).stdout
+        self.assertIn("Keep going", show)
+        self.assertFalse(os.path.exists(os.path.join(repo, "AFK_HANDOFF.md")))
+        pushed = gitops.push_branch(repo, "afk/test")
+        self.assertTrue(pushed["ok"], pushed)
+        remote_refs = subprocess.run(["git", "ls-remote", "origin"], cwd=repo, capture_output=True, text=True).stdout
+        self.assertIn("refs/heads/afk/test", remote_refs)
+        shutil.rmtree(root)
+
+    def test_away_refuses_secrets_and_env_files(self):
+        root, repo = make_repo(with_remote=True)
+        with open(os.path.join(repo, "config.py"), "w") as f:
+            f.write("API_KEY = 'sk-proj-abcdefghijklmnopqrstuvwxyz123'\n")
+        made = gitops.make_away_branch(repo, "notes", "afk/s")
+        self.assertFalse(made["ok"])
+        self.assertTrue(any("config.py" in h for h in made["hits"]))
+        os.remove(os.path.join(repo, "config.py"))
+        with open(os.path.join(repo, ".env.local"), "w") as f:
+            f.write("X=1\n")
+        made = gitops.make_away_branch(repo, "notes", "afk/s")
+        self.assertFalse(made["ok"])
+        self.assertTrue(any(".env.local" in h for h in made["hits"]))
+        # a gitignored env file is fine: it never enters the snapshot
+        with open(os.path.join(repo, ".gitignore"), "w") as f:
+            f.write(".env*\n")
+        made = gitops.make_away_branch(repo, "notes", "afk/s2")
+        self.assertTrue(made["ok"], made)
+        shutil.rmtree(root)
+
+    def test_remote_url_hides_credentials(self):
+        root, repo = make_repo()
+        subprocess.run(["git", "remote", "add", "origin", "https://user:tok@github.com/a/b.git"], cwd=repo, check=True)
+        self.assertEqual(gitops.remote_url(repo), "https://github.com/a/b.git")
+        shutil.rmtree(root)
+
+
+# ---------------------------------------------------------------- phone (fake ntfy)
+
+class FakeNtfy(http.server.BaseHTTPRequestHandler):
+    published = []
+    reply_with = None  # "allow", "deny" or None
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        FakeNtfy.published.append({"path": self.path, "headers": dict(self.headers), "body": body})
+        self.send_response(200)
+        self.end_headers()
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        last = FakeNtfy.published[-1] if FakeNtfy.published else None
+        if FakeNtfy.reply_with and last and last["headers"].get("Actions"):
+            request_id = last["headers"]["Actions"].split("body=allow ")[1].split(",")[0]
+            self.wfile.write(json.dumps({"event": "message", "message": f"{FakeNtfy.reply_with} {request_id}"}).encode() + b"\n")
+            self.wfile.write(json.dumps({"event": "message", "message": "allow someoneelse"}).encode() + b"\n")
+
+
+class RemoteTests(Isolated):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeNtfy)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        super().setUp()
+        FakeNtfy.published = []
+        cfg = remote.setup(self.url)
+        self.assertTrue(cfg["topic"].startswith("afk-") and len(cfg["topic"]) > 20)
+        remote.set_active(True, timeout=6)
+        self.payload = {"cwd": "/home/me/shop", "tool_name": "Bash",
+                        "tool_input": {"command": "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuv' https://api.example.com"}}
+
+    def decide(self):
+        fast = lambda cfg, rid, since, timeout, interval=3.0: ORIGINAL_POLL(cfg, rid, since, timeout, 0.2)
+        with mock.patch.object(remote, "poll_reply", fast):
+            out = remote.handle_permission(self.payload)
+        return json.loads(out)["hookSpecificOutput"]["decision"]
+
+    def test_allow_from_phone(self):
+        FakeNtfy.reply_with = "allow"
+        self.assertEqual(self.decide(), {"behavior": "allow"})
+        sent = FakeNtfy.published[0]
+        self.assertIn("shop", sent["headers"]["Title"])
+        self.assertIn("[hidden]", sent["body"])
+        self.assertNotIn("abcdefghijklmnopqrstuv", sent["body"])
+
+    def test_deny_from_phone(self):
+        FakeNtfy.reply_with = "deny"
+        d = self.decide()
+        self.assertEqual(d["behavior"], "deny")
+        self.assertIn("phone", d["message"])
+
+    def test_no_answer_is_denied(self):
+        FakeNtfy.reply_with = None
+        remote.set_active(True, timeout=1)
+        d = self.decide()
+        self.assertEqual(d["behavior"], "deny")
+        self.assertIn("in time", d["message"])
+
+    def test_inactive_leaves_it_to_the_agent(self):
+        remote.set_active(False)
+        self.assertIsNone(remote.handle_permission(self.payload))
+
+    def test_unreachable_server_denies(self):
+        state.update(lambda d: d["remote"].__setitem__("server", "http://127.0.0.1:9"))
+        out = json.loads(remote.handle_permission(self.payload))
+        self.assertEqual(out["hookSpecificOutput"]["decision"]["behavior"], "deny")
+
+
+
+# ---------------------------------------------------------------- hooks
+
+class HookTests(Isolated):
+    def run_hook(self, event, payload):
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "hook", event], input=json.dumps(payload),
+                              capture_output=True, text=True, env=dict(os.environ))
+        return proc
+
+    def test_hooks_are_silent_and_never_fail(self):
+        for event in ("session-start", "prompt", "stop", "session-end", "permission"):
+            for payload in ({}, {"cwd": "/does/not/exist"}, {"session_id": "s1", "cwd": ROOT}):
+                proc = self.run_hook(event, payload)
+                self.assertEqual(proc.returncode, 0, (event, proc.stderr))
+                self.assertEqual(proc.stdout.strip(), "", (event, proc.stdout))
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "hook", "stop"], input="not json",
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+
+    def test_turn_hold_follows_prompt_and_stop(self):
+        if not power.keeper_command(1):
+            self.skipTest("no keep-awake helper on this system")
+        self.run_hook("prompt", {"cwd": ROOT})
+        try:
+            self.assertIn("turn", power.active_holds())
+        except AssertionError:
+            if platform.system() == "Linux":
+                self.skipTest("systemd-inhibit can't block here (no login session)")
+            raise
+        self.run_hook("stop", {"cwd": tempfile.gettempdir()})
+        self.assertNotIn("turn", power.active_holds())
+
+    def test_auto_awake_can_be_turned_off(self):
+        state.update(lambda d: d.setdefault("settings", {}).__setitem__("auto_awake", False))
+        self.run_hook("prompt", {"cwd": ROOT})
+        self.assertNotIn("turn", state.load().get("holds", {}))
+
+
+# ---------------------------------------------------------------- keep awake
+
+class PowerTests(Isolated):
+    def test_stay_hold_starts_and_stops(self):
+        if not power.keeper_command(1):
+            self.skipTest("no keep-awake helper on this system")
+        r = power.start_hold("stay", 30, "test")
+        self.assertTrue(r["ok"], r)
+        time.sleep(0.5)
+        if not power.pid_alive(r["pid"]):
+            self.skipTest("the keep-awake helper exited at once (no session to inhibit)")
+        self.assertIn("stay", power.active_holds())
+        self.assertTrue(power.stop_hold("stay"))
+        time.sleep(0.5)
+        self.assertNotIn("stay", power.active_holds())
+
+    def test_hold_ends_by_itself(self):
+        if not power.keeper_command(1):
+            self.skipTest("no keep-awake helper on this system")
+        r = power.start_hold("stay", 1, "test")
+        time.sleep(3)
+        self.assertFalse(power.pid_alive(r["pid"]))
+
+    def test_kill_refuses_unrelated_process(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        with mock.patch.object(power, "_command_of", return_value="bash"):
+            self.assertFalse(power.kill(proc.pid))
+        proc.kill()
+        proc.wait()
+
+    def test_powercfg_parsing(self):
+        text = ("Power Setting GUID: 5ca83367-6e45-459f-a27b-476b1d01c936  (Lid close action)\n"
+                "    Current AC Power Setting Index: 0x00000001\n    Current DC Power Setting Index: 0x00000001\n")
+        self.assertEqual(power.parse_powercfg_ac(text), 1)
+        self.assertIsNone(power.parse_powercfg_ac("nothing"))
+
+    def test_lid_plan_refuses_battery_by_default(self):
+        with mock.patch.object(power, "on_ac_power", return_value=False), \
+                mock.patch.object(power, "mac_external_displays", return_value=0), \
+                mock.patch.object(power.shutil, "which", return_value="/usr/bin/systemd-inhibit"):
+            for system in ("Darwin", "Windows", "Linux"):
+                with mock.patch.object(power, "SYSTEM", system):
+                    self.assertEqual(power.lid_plan(2)["how"], "refuse", system)
+
+    def test_lid_plan_mac(self):
+        with mock.patch.object(power, "SYSTEM", "Darwin"):
+            with mock.patch.object(power, "on_ac_power", return_value=True), \
+                    mock.patch.object(power, "mac_external_displays", return_value=1):
+                self.assertEqual(power.lid_plan(2)["how"], "clamshell")
+            with mock.patch.object(power, "on_ac_power", return_value=True), \
+                    mock.patch.object(power, "mac_external_displays", return_value=0):
+                plan = power.lid_plan(2)
+                self.assertEqual(plan["how"], "mac-force")
+                self.assertIn("sudo", plan["command"])
+                self.assertNotIn("--allow-battery", plan["command"])
+            with mock.patch.object(power, "on_ac_power", return_value=False), \
+                    mock.patch.object(power, "mac_external_displays", return_value=0):
+                self.assertIn("--allow-battery", power.lid_plan(2, allow_battery=True)["command"])
+
+
+# ---------------------------------------------------------------- sessions and detach
+
+class SessionTests(Isolated):
+    def test_agent_detection(self):
+        self.assertEqual(sessions.agent_of("/Users/x/.local/bin/claude --resume abc"), "claude")
+        self.assertEqual(sessions.agent_of("/home/x/.vscode/extensions/anthropic.claude-code-2.1/resources/native-binary/claude"), "claude")
+        self.assertEqual(sessions.agent_of("node /usr/lib/node_modules/@openai/codex/bin/codex.js"), "codex")
+        self.assertEqual(sessions.agent_of("C:\\Users\\x\\AppData\\codex.exe"), "codex")
+        self.assertEqual(sessions.agent_of("python3 /x/.claude/plugins/afk/scripts/afk.py hook stop"), "")
+        self.assertEqual(sessions.agent_of("/bin/zsh -l"), "")
+
+    def test_resume_commands(self):
+        claude = {"agent": "claude", "session_id": "abc"}
+        self.assertEqual(sessions.resume_command(claude, "go"), ["claude", "--resume", "abc", "go"])
+        self.assertEqual(sessions.resume_command({"agent": "claude"}, "go"), ["claude", "--continue", "go"])
+        codex = {"agent": "codex", "session_id": "xyz"}
+        self.assertEqual(sessions.resume_command(codex, "go", ["--sandbox", "workspace-write"]),
+                         ["codex", "resume", "xyz", "--sandbox", "workspace-write", "go"])
+
+    def test_record_and_latest(self):
+        sessions.record({"session_id": "s1", "cwd": "/a"}, "claude")
+        time.sleep(0.01)
+        sessions.record({"session_id": "s2", "cwd": "/b"}, "codex")
+        self.assertEqual(sessions.latest()["session_id"], "s2")
+        self.assertEqual(sessions.latest("/a")["session_id"], "s1")
+
+    @unittest.skipIf(platform.system() == "Windows", "tmux/screen only")
+    def test_launch_command_quotes_paths(self):
+        with mock.patch.object(sessions, "multiplexer", return_value="screen"):
+            cmd = sessions.launch_command("afk-1", "/tmp/my project", ["claude", "--resume", "a b", "it's"])
+        self.assertEqual(cmd[:3], ["screen", "-dmS", "afk-1"])
+        self.assertIn("'/tmp/my project'", cmd[-1])
+
+    def test_terminal_app_fallback_escapes(self):
+        cmd = sessions.terminal_app_script("/tmp/a b", ["claude", "--resume", "x", 'say "hi"'])
+        self.assertEqual(cmd[:2], ["osascript", "-e"])
+        self.assertIn('\\"hi\\"', cmd[2])
+        self.assertIn("'/tmp/a b'", cmd[2])
+
+    def test_long_username_screen_is_not_used(self):
+        fake = mock.Mock(stdout="", stderr="LoginName too long - sorry.")
+        with mock.patch.object(sessions.shutil, "which", side_effect=lambda t: "/usr/bin/screen" if t == "screen" else None), \
+                mock.patch.object(sessions.subprocess, "run", return_value=fake):
+            self.assertIsNone(sessions.multiplexer())
+
+    def test_detach_without_pid_does_not_launch(self):
+        with mock.patch.object(sessions, "launch") as launch:
+            sessions.detach_wait(json.dumps({"name": "afk-x", "cwd": "/", "cmd": ["true"], "pid": None}))
+            launch.assert_not_called()
+
+    def test_detach_waits_for_editor_then_launches(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
+        with mock.patch.object(sessions, "launch", return_value={"ok": True, "attach": "x"}) as launch, \
+                mock.patch.object(sessions.time, "sleep", side_effect=lambda s, real=time.sleep: real(min(s, 0.3))):
+            threading.Thread(target=proc.wait, daemon=True).start()
+            sessions.detach_wait(json.dumps({"name": "afk-x", "cwd": "/", "cmd": ["true"], "pid": proc.pid,
+                                             "deadline": time.time() + 20}))
+            launch.assert_called_once()
+
+
+# ---------------------------------------------------------------- away helpers and CLI
+
+class AwayTests(Isolated):
+    def test_workflow_is_valid_shape(self):
+        text = away.workflow_text()
+        self.assertIn("workflow_dispatch", text)
+        self.assertIn("startsWith(github.ref_name, 'afk/')", text)
+        self.assertIn("secrets.ANTHROPIC_API_KEY", text)
+        self.assertNotIn("__PROMPT__", text)
+        self.assertIn('git push origin "HEAD:${{ github.ref_name }}"', text)
+
+    def test_codex_prompt_names_branch(self):
+        prompt = away.codex_cloud_prompt("afk/1", "https://github.com/a/b.git")
+        self.assertIn("afk/1", prompt)
+        self.assertIn("AFK_HANDOFF.md", prompt)
+
+    def test_cli_away_end_to_end_without_runner(self):
+        root, repo = make_repo(with_remote=True)
+        notes = os.path.join(root, "notes.md")
+        with open(notes, "w") as f:
+            f.write("# Handoff\n")
+        with open(os.path.join(repo, "app.txt"), "a") as f:
+            f.write("wip\n")
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "away", "--handoff", notes, "--runner", "codex-cloud",
+                               "--branch", "afk/e2e", "--cwd", repo], capture_output=True, text=True, env=dict(os.environ))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Pushed afk/e2e", proc.stdout)
+        self.assertIn("AFK_HANDOFF.md", proc.stdout)
+        back = subprocess.run([sys.executable, "-I", SCRIPT, "back", "--cwd", repo], capture_output=True, text=True,
+                              env=dict(os.environ))
+        self.assertIn("afk/e2e", back.stdout)
+        shutil.rmtree(root)
+
+    def test_codex_setup_merges_without_losing_hooks(self):
+        codex_home = tempfile.mkdtemp()
+        with open(os.path.join(codex_home, "hooks.json"), "w") as f:
+            json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}, f)
+        env = dict(os.environ, CODEX_HOME=codex_home)
+        for _ in range(2):  # twice: must not duplicate
+            subprocess.run([sys.executable, "-I", SCRIPT, "setup", "codex", "--write"], env=env, check=True,
+                           capture_output=True)
+        data = json.load(open(os.path.join(codex_home, "hooks.json")))
+        stop = data["hooks"]["Stop"]
+        self.assertEqual(len(stop), 2)
+        self.assertEqual(stop[0]["hooks"][0]["command"], "mine")
+        self.assertEqual(len(data["hooks"]["PermissionRequest"]), 1)
+        self.assertEqual(data["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 600)
+        self.assertTrue(os.path.exists(os.path.join(codex_home, "hooks.json.afk-backup")))
+        shutil.rmtree(codex_home)
+
+    def test_cli_help_and_doctor(self):
+        for args in (["--help"], ["doctor"], ["status"], ["env"], ["settings"]):
+            proc = subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True,
+                                  env=dict(os.environ), cwd=ROOT)
+            self.assertEqual(proc.returncode, 0, (args, proc.stderr))
+
+
+class ManifestTests(unittest.TestCase):
+    def test_manifests_parse_and_agree(self):
+        claude = json.load(open(os.path.join(ROOT, ".claude-plugin", "plugin.json")))
+        codex = json.load(open(os.path.join(ROOT, ".codex-plugin", "plugin.json")))
+        json.load(open(os.path.join(ROOT, ".claude-plugin", "marketplace.json")))
+        json.load(open(os.path.join(ROOT, ".agents", "plugins", "marketplace.json")))
+        hooks_file = json.load(open(os.path.join(ROOT, "hooks", "claude-hooks.json")))
+        self.assertEqual(claude["version"], codex["version"])
+        self.assertIn("PermissionRequest", hooks_file["hooks"])
+        self.assertLessEqual(len(codex["interface"]["shortDescription"]), 30)
+
+    def test_skill_description_fits_the_standard(self):
+        text = open(os.path.join(ROOT, "skills", "afk", "SKILL.md"), encoding="utf-8").read()
+        desc = [l for l in text.splitlines() if l.startswith("description:")][0][len("description:"):].strip()
+        self.assertLessEqual(len(desc), 1024)
+
+
+if __name__ == "__main__":
+    unittest.main()

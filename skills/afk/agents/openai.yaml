@@ -1,0 +1,4 @@
+interface:
+  display_name: "afk"
+  short_description: "Keep working while you're away"
+  default_prompt: "I'm stepping away, keep going"

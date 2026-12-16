@@ -1,0 +1,60 @@
+{
+  "description": "afk: keep the computer awake while the agent works, save local checkpoints, and send permission requests to your phone when you turn that on.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent claude",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent claude",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent claude",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent claude",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}

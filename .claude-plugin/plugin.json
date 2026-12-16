@@ -1,0 +1,25 @@
+{
+  "name": "afk",
+  "displayName": "afk",
+  "version": "0.1.0",
+  "description": "Keep a Claude Code or Codex session working while you're away: stays awake while the agent works, keeps going with the lid or editor closed, hands off to the cloud when the computer goes off, and lets you approve from your phone.",
+  "author": {
+    "name": "Manav Purswani",
+    "url": "https://github.com/manavpurswani"
+  },
+  "homepage": "https://github.com/manavpurswani/afk",
+  "repository": "https://github.com/manavpurswani/afk",
+  "license": "MIT",
+  "keywords": [
+    "afk",
+    "away",
+    "keep-awake",
+    "remote",
+    "handoff",
+    "session",
+    "continuity",
+    "phone-approval",
+    "claude-code"
+  ],
+  "hooks": "./hooks/claude-hooks.json"
+}
