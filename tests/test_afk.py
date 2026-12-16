@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,14 @@ from afk_core import away, envfiles, gitops, hooks, power, redact, remote, sessi
 
 SCRIPT = os.path.join(ROOT, "skills", "afk", "scripts", "afk.py")
 ORIGINAL_POLL = remote.poll_reply
+
+
+def rmtree(path):
+    """shutil.rmtree that also removes git's read-only object files on Windows."""
+    def make_writable(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    shutil.rmtree(path, onerror=make_writable)
 
 
 class Isolated(unittest.TestCase):
@@ -108,7 +117,7 @@ class EnvTests(unittest.TestCase):
         self.assertFalse(names["DB_URL"]["looks_live"])
         self.assertTrue(names["EMPTY"]["empty"])
         self.assertNotIn("sk_live", json.dumps(found))
-        shutil.rmtree(d)
+        rmtree(d)
 
 
 # ---------------------------------------------------------------- git
@@ -135,13 +144,13 @@ class GitTests(Isolated):
             f.write("more\n")
         gitops.checkpoint(repo)
         self.assertEqual(len(gitops.checkpoints(repo)), 2)
-        shutil.rmtree(root)
+        rmtree(root)
 
     def test_checkpoint_skips_clean_repo_and_non_repo(self):
         root, repo = make_repo()
         self.assertIn("skipped", gitops.checkpoint(repo))
         self.assertFalse(gitops.checkpoint(tempfile.mkdtemp())["ok"])
-        shutil.rmtree(root)
+        rmtree(root)
 
     def test_away_branch_pushes_without_switching(self):
         root, repo = make_repo(with_remote=True)
@@ -158,7 +167,7 @@ class GitTests(Isolated):
         self.assertTrue(pushed["ok"], pushed)
         remote_refs = subprocess.run(["git", "ls-remote", "origin"], cwd=repo, capture_output=True, text=True).stdout
         self.assertIn("refs/heads/afk/test", remote_refs)
-        shutil.rmtree(root)
+        rmtree(root)
 
     def test_away_refuses_secrets_and_env_files(self):
         root, repo = make_repo(with_remote=True)
@@ -178,13 +187,13 @@ class GitTests(Isolated):
             f.write(".env*\n")
         made = gitops.make_away_branch(repo, "notes", "afk/s2")
         self.assertTrue(made["ok"], made)
-        shutil.rmtree(root)
+        rmtree(root)
 
     def test_remote_url_hides_credentials(self):
         root, repo = make_repo()
         subprocess.run(["git", "remote", "add", "origin", "https://user:tok@github.com/a/b.git"], cwd=repo, check=True)
         self.assertEqual(gitops.remote_url(repo), "https://github.com/a/b.git")
-        shutil.rmtree(root)
+        rmtree(root)
 
 
 # ---------------------------------------------------------------- phone (fake ntfy)
@@ -458,7 +467,7 @@ class AwayTests(Isolated):
         back = subprocess.run([sys.executable, "-I", SCRIPT, "back", "--cwd", repo], capture_output=True, text=True,
                               env=dict(os.environ))
         self.assertIn("afk/e2e", back.stdout)
-        shutil.rmtree(root)
+        rmtree(root)
 
     def test_codex_setup_merges_without_losing_hooks(self):
         codex_home = tempfile.mkdtemp()
@@ -475,7 +484,7 @@ class AwayTests(Isolated):
         self.assertEqual(len(data["hooks"]["PermissionRequest"]), 1)
         self.assertEqual(data["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 600)
         self.assertTrue(os.path.exists(os.path.join(codex_home, "hooks.json.afk-backup")))
-        shutil.rmtree(codex_home)
+        rmtree(codex_home)
 
     def test_cli_help_and_doctor(self):
         for args in (["--help"], ["doctor"], ["status"], ["env"], ["settings"]):
