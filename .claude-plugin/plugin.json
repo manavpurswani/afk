@@ -1,7 +1,7 @@
 {
   "name": "afk",
   "displayName": "afk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Keep a Claude Code or Codex session working while you're away: stays awake while the agent works, keeps going with the lid or editor closed, hands off to the cloud when the computer goes off, and lets you approve from your phone.",
   "author": {
     "name": "Manav Purswani",
