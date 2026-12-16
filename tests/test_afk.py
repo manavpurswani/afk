@@ -99,6 +99,18 @@ class RedactTests(unittest.TestCase):
         self.assertTrue(redact.shorten("x" * 500, 50).endswith("…"))
         self.assertEqual(len(redact.shorten("x" * 500, 50)), 50)
 
+    def test_more_key_formats(self):
+        for key in ("re_" + "a1B2c3D4" + "_" + "x" * 24, "SG." + "a" * 22 + "." + "b" * 43,
+                    "npm_" + "c" * 36, "hf_" + "d" * 34, "sbp_" + "e" * 40):
+            self.assertNotIn(key, redact.mask(f"using {key} here"), key)
+
+    def test_long_lines_stay_fast(self):
+        # A minified file or a huge command must not stall the hook or the push check.
+        for text in ("TOKEN" * 64000, "a" * 320000, "TOKEN=x " * 40000, "x-" * 160000):
+            start = time.time()
+            redact.looks_secret(text)
+            self.assertLess(time.time() - start, 2, text[:10])
+
 
 # ---------------------------------------------------------------- env files
 
