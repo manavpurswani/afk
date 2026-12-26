@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
@@ -15,8 +17,8 @@ jobs:
             python: "3.9"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - run: git config --global user.email "ci@example.com" && git config --global user.name "CI"
@@ -30,3 +32,18 @@ jobs:
           python skills/afk/scripts/afk.py stay --hours 0.01 || true
           python skills/afk/scripts/afk.py status
           python skills/afk/scripts/afk.py back
+
+  minimal-linux:
+    # A bare Debian with no ps and no systemd-logind, like many containers and WSL setups.
+    runs-on: ubuntu-latest
+    container: python:3.12-slim
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq git systemd >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: git config --global user.email "ci@example.com" && git config --global user.name "CI"
+      - run: python -m unittest discover -s tests -v
+      - run: python skills/afk/scripts/afk.py doctor
+      - name: stay must refuse, not pretend, without systemd-logind
+        run: |
+          if python skills/afk/scripts/afk.py stay --hours 0.01; then echo "stay claimed to work"; exit 1; fi
