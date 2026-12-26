@@ -105,12 +105,13 @@ jobs:
     outputs:
       changed: ${{ steps.patch.outputs.changed }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 24
+          package-manager-cache: false  # no shared cache in a run that holds API keys
       - name: Prepare
         env:
           AFK_ENV_FILE: ${{ secrets.AFK_ENV_FILE }}
@@ -139,7 +140,7 @@ jobs:
           git add -A
           git diff --cached --binary "$(cat "$RUNNER_TEMP/afk-base")" > "$RUNNER_TEMP/afk.patch"
           if [ -s "$RUNNER_TEMP/afk.patch" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.patch.outputs.changed == 'true'
         with:
           name: afk-patch
@@ -153,8 +154,8 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: afk-patch
           path: ${{ runner.temp }}
