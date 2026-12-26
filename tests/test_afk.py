@@ -517,6 +517,27 @@ class PowerTests(Isolated):
         if platform.system() == "Darwin":
             self.assertEqual(inner, ["caffeinate", "-i", "-s", "-t", "60", "-w", "1234"])
 
+    def test_linux_without_logind_says_so_instead_of_pretending(self):
+        # Found in a Debian container: systemd-inhibit is installed, but with no systemd-logind it
+        # exits at once, and afk used to say "Keeping this computer awake" anyway.
+        with mock.patch.object(power, "SYSTEM", "Linux"), mock.patch.dict(os.environ, {"AFK_FAKE_NO_LOGIND": "1"}):
+            self.assertFalse(power.inhibitor_works())
+            r = power.start_hold("stay", 60)
+        self.assertFalse(r["ok"])
+        self.assertIn("systemd-logind", r["why"])
+        self.assertNotIn("stay", state.load().get("holds", {}))
+        with mock.patch.object(power, "SYSTEM", "Linux"):
+            self.assertTrue(power.inhibitor_works())
+
+    def test_keeper_notices_at_once_when_the_system_tool_exits(self):
+        if platform.system() == "Windows":
+            self.skipTest("no child tool on Windows")
+        with mock.patch.object(power, "_inhibitor", return_value=[sys.executable, "-c", "pass"]):
+            start = time.time()
+            why = power.keeper(60, floor=0, check_every=30)
+        self.assertEqual(why, "the system tool exited")
+        self.assertLess(time.time() - start, 10)
+
     def test_keeper_lets_go_on_low_battery(self):
         if platform.system() == "Windows":
             self.skipTest("POSIX keeper")
@@ -575,14 +596,17 @@ class PowerTests(Isolated):
         self.assertEqual(open(flag).read().strip(), "0")
 
     def test_dry_run_changes_nothing(self):
-        before = len(fake_calls())
-        env = dict(os.environ, AFK_DRY_RUN="1")
+        # A log of its own: keepers left by other tests may still write to the shared one.
+        log = os.path.join(tempfile.mkdtemp(), "calls")
+        open(log, "w").close()
+        env = dict(os.environ, AFK_DRY_RUN="1", AFK_FAKE_LOG=log)
         proc = subprocess.run([sys.executable, "-I", SCRIPT, "stay", "--hours", "1", "--lock"], env=env,
                               capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("[dry run] would run:", proc.stdout)
         self.assertEqual(state.load().get("holds", {}), {})
-        self.assertFalse([c for c in fake_calls()[before:] if c.startswith(("caffeinate", "systemd-inhibit", "pmset displaysleepnow"))])
+        self.assertFalse([c for c in open(log).read().splitlines()
+                          if c.startswith(("caffeinate", "systemd-inhibit", "pmset displaysleepnow"))])
 
     def test_powercfg_parsing(self):
         text = ("Power Setting GUID: 5ca83367-6e45-459f-a27b-476b1d01c936  (Lid close action)\n"
@@ -690,6 +714,23 @@ class SessionTests(Isolated):
         self.assertIn("Detach is cancelled", proc.stdout)
         time.sleep(0.5)
         self.assertFalse(power.pid_alive(started["waiter"]))
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "Linux /proc")
+    def test_processes_are_seen_without_ps(self):
+        # Minimal Linux images ship no ps. A live editor must still look alive, or the detach waiter
+        # would start a second copy of the session while the first is still open.
+        dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(dummy.kill)
+        with mock.patch.object(power.shutil, "which", return_value=None), \
+                mock.patch.object(power, "_run", side_effect=AssertionError("ps was called")), \
+                mock.patch.object(sessions.subprocess, "run", side_effect=AssertionError("ps was called")):
+            self.assertTrue(power.pid_alive(dummy.pid))
+            ppid, cmd = sessions._parent_of(dummy.pid)
+            self.assertEqual(ppid, os.getpid())
+            self.assertIn("time.sleep(30)", cmd)
+        dummy.kill()
+        dummy.wait()
+        self.assertFalse(power.pid_alive(dummy.pid))
 
     def test_detach_without_pid_does_not_launch(self):
         with mock.patch.object(sessions, "launch") as launch:

@@ -89,14 +89,33 @@ def pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     # A finished child that hasn't been reaped yet still answers kill(0); it isn't running.
-    status = _run(["ps", "-p", str(pid), "-o", "stat="]).strip()
+    status = _proc_state(pid)
+    if status is None:
+        if not shutil.which("ps"):
+            return True  # kill(0) worked and there's no way to look closer (a minimal container)
+        status = _run(["ps", "-p", str(pid), "-o", "stat="]).strip()
     return bool(status) and not status.startswith("Z")
+
+
+def _proc_state(pid: int):
+    """Linux: the state letter from /proc/<pid>/stat, '' if gone, None if there's no /proc."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return "" if os.path.isdir("/proc/self") else None
+    except (OSError, IndexError):
+        return None
 
 
 def _command_of(pid: int) -> str:
     if SYSTEM == "Windows":
         return _run(["tasklist", "/FI", f"PID eq {pid}", "/NH"])
-    return _run(["ps", "-p", str(pid), "-o", "comm="])
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return _run(["ps", "-p", str(pid), "-o", "comm="])
 
 
 def kill(pid: int) -> bool:
@@ -152,6 +171,23 @@ def _inhibitor(seconds: int, lid: bool, watch_pid: int) -> list:
     return []
 
 
+LINUX_NO_LOGIND = ("systemd-inhibit is installed but couldn't take a lock, so nothing would keep this computer "
+                   "awake. systemd-logind isn't reachable here; containers and WSL without systemd don't have it.")
+
+
+def inhibitor_works() -> bool:
+    """Linux: whether systemd-inhibit can actually take a lock (it needs systemd-logind,
+    which containers and WSL without systemd lack). Other systems: True."""
+    if SYSTEM != "Linux" or dry_run():
+        return True
+    try:
+        return subprocess.run(["systemd-inhibit", "--what=idle", "--who=afk", "--why=afk checking it works",
+                               "--mode=block", "true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def battery_floor() -> int:
     """The person's battery floor (afk settings battery_floor), in percent. 0 turns it off."""
     try:
@@ -197,7 +233,14 @@ def keeper(seconds: int, lid: bool = False, floor: int = None, check_every: floa
                 why = "battery low"
                 state.log(f"keeper: battery below {battery_floor() if floor is None else floor}%, letting the computer sleep")
                 break
-            time.sleep(min(check_every, max(0.1, deadline - time.time())))
+            wait = min(check_every, max(0.1, deadline - time.time()))
+            if child is not None:
+                try:
+                    child.wait(timeout=wait)  # wakes at once if the system tool exits
+                except subprocess.TimeoutExpired:
+                    pass
+            else:
+                time.sleep(wait)
     except SystemExit:
         why = "stopped"
     finally:
@@ -227,6 +270,8 @@ def start_hold(name: str, seconds: int, reason: str = "", lid: bool = False, flo
     if not cmd:
         return {"ok": False, "why": f"Keeping this {SYSTEM} computer awake isn't supported here "
                                     "(on Linux it needs systemd-inhibit)."}
+    if not inhibitor_works():
+        return {"ok": False, "why": LINUX_NO_LOGIND}
     try:
         pid = spawn_detached(cmd)
     except OSError as e:

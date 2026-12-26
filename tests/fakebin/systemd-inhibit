@@ -1,5 +1,7 @@
 #!/bin/sh
 # Fake systemd-inhibit: skips its own options and runs the command it wraps.
 "$(dirname "$0")/_log" systemd-inhibit "$@"
+# AFK_FAKE_NO_LOGIND: act like a container or WSL without systemd-logind.
+if [ -n "$AFK_FAKE_NO_LOGIND" ]; then echo "Failed to inhibit: Could not connect to bus" >&2; exit 1; fi
 while [ $# -gt 0 ]; do case "$1" in --*) shift ;; *) break ;; esac; done
 exec "$@"

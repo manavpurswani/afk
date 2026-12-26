@@ -34,6 +34,17 @@ def _parent_of(pid: int):
                 capture_output=True, text=True, timeout=15).stdout.strip()
             ppid, _, cmd = out.partition("|")
             return (int(ppid) if ppid.isdigit() else None), cmd
+        if os.path.isdir("/proc/self"):  # Linux: no need for ps, which minimal systems lack
+            try:
+                with open(f"/proc/{int(pid)}/stat") as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+                with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                return ppid, cmd
+            except FileNotFoundError:
+                return None, ""
+            except (OSError, IndexError, ValueError):
+                pass
         out = subprocess.run(["ps", "-o", "ppid=,command=", "-p", str(pid)],
                              capture_output=True, text=True, timeout=10).stdout.strip()
         if not out:

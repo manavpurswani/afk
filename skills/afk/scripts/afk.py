@@ -53,12 +53,12 @@ def cmd_status(args):
 
 
 def cmd_stay(args):
-    mark_left()
     seconds = int(args.hours * 3600)
     result = power.start_hold("stay", seconds, reason="afk stay")
     if not result["ok"]:
         say(result["why"])
         return 1
+    mark_left()
     say(f"Keeping this computer awake until {_until(result['until'])} or `afk back`.")
     if args.lock:
         lock = power.lock_screen()
@@ -85,8 +85,9 @@ def cmd_lid(args):
     if args.action == "plan":
         say(json.dumps(power.lid_plan(args.hours, args.allow_battery), indent=2))
         return 0
-    mark_left()
     r = power.lid_start(args.hours, args.allow_battery)
+    if r.get("ok"):
+        mark_left()
     say(r["say"])
     if r.get("needs_sudo"):
         say("Run this in a terminal (it asks for your password):")
@@ -442,11 +443,16 @@ def cmd_doctor(args):
     say("")
     rows = []
     awake = power.keeper_command(1)
-    rows.append(("Keep awake", ("yes, " + {"Darwin": "caffeinate", "Linux": "systemd-inhibit", "Windows": "Windows power API"}
-                                .get(power.SYSTEM, "")) if awake else "no: Linux needs systemd-inhibit (part of systemd)"))
+    if awake and not power.inhibitor_works():
+        awake = []
+        rows.append(("Keep awake", "no: systemd-inhibit can't reach systemd-logind (usual in containers and WSL)"))
+    else:
+        rows.append(("Keep awake", ("yes, " + {"Darwin": "caffeinate", "Linux": "systemd-inhibit",
+                                               "Windows": "Windows power API"}.get(power.SYSTEM, ""))
+                     if awake else "no: Linux needs systemd-inhibit (part of systemd)"))
     lid = {"Darwin": "plugged in with an external screen: yes. Otherwise it needs your password once.",
            "Windows": "plugged in: yes. On battery afk says no.",
-           "Linux": "plugged in: yes." if awake else "no: needs systemd-inhibit"}.get(power.SYSTEM, "no")
+           "Linux": "plugged in: yes." if awake else "no, for the same reason"}.get(power.SYSTEM, "no")
     rows.append(("Lid closed", lid))
     tool = sessions.multiplexer()
     other = tool or {"Windows": "a separate console window", "Darwin": "a new Terminal window (tmux is better)"}.get(
@@ -485,6 +491,8 @@ def cmd_doctor(args):
         else:
             say(f"  {label:17} not seen yet. In Codex, open /hooks and trust afk's hooks (Codex skips them until you do).")
             nxt.append("trust afk's hooks in Codex (/hooks)")
+    if not seen and not shutil.which("claude") and not shutil.which("codex"):
+        say("  Neither Claude Code nor Codex is on this computer's PATH, and no hooks have run here yet.")
     if codex_user_hooks_have_afk():
         say("  Also in ~/.codex/hooks.json, from `afk setup codex`. With the Codex plugin installed you can remove")
         say("  that copy: afk setup codex --remove --write")
