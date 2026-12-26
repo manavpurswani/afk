@@ -159,6 +159,9 @@ _RISKY_PATH = re.compile(
     r"|\.github[/\\]workflows[/\\]|\.claude[/\\]settings[^/\\\s]*\.json|\.codex[/\\]|hooks\.json|\.git[/\\]hooks[/\\])", re.I)
 
 
+MAX_CHECKED = 16000
+
+
 def risky(payload: dict) -> str:
     """Why this request must not be approved from a phone, or '' if it can be."""
     tool_input = payload.get("tool_input") or payload.get("input") or {}
@@ -172,13 +175,23 @@ def risky(payload: dict) -> str:
         texts.append(str(tool_input))
     tool = str(payload.get("tool_name") or "")
     for text in texts:
+        if "*** Begin Patch" in text:
+            # A patch is file contents, not a command: only the files it touches matter.
+            paths = re.findall(r"^\*\*\* (?:Add|Update|Delete|Move to:?) ?(?:File: )?(.+)$", text, re.M)
+            if any(_RISKY_PATH.search(p) for p in paths):
+                return "change secrets, CI or the agent's own settings"
+            # Whatever runs around the patch (apply_patch <<'EOF' ... EOF; rm -rf x) is still a command.
+            text = re.sub(r"\*\*\* Begin Patch.*?(\*\*\* End Patch|\Z)", " ", text, flags=re.S)
+            if not text.strip():
+                continue
+        if len(text) > MAX_CHECKED:
+            # Checking is quadratic on some inputs, and padding could hide a command past any cut-off.
+            return "run a command too long to check"
         for pattern, why in _RISKY_COMMANDS:
             if pattern.search(text):
                 return why
-        paths = re.findall(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", text, re.M) if "*** Begin Patch" in text else [text]
-        if tool not in ("Bash", "shell", "exec_command") or "*** Begin Patch" in text:
-            if any(_RISKY_PATH.search(p) for p in paths):
-                return "change secrets, CI or the agent's own settings"
+        if tool not in ("Bash", "shell", "exec_command") and _RISKY_PATH.search(text):
+            return "change secrets, CI or the agent's own settings"
     return ""
 
 

@@ -417,6 +417,26 @@ class RemoteTests(Isolated):
         self.assertFalse(remote.risky({"tool_name": "apply_patch",
                                        "tool_input": {"command": patch.replace("config/.env.local", "src/app.py")}}))
 
+    def test_risky_check_is_quick_and_reads_patches_as_files(self):
+        # A long command can't stall the hook or hide a risky part past a cut-off.
+        start = time.time()
+        long_one = "git push " * 20000 + "--force"
+        self.assertEqual(remote.risky({"tool_name": "Bash", "tool_input": {"command": long_one}}),
+                         "run a command too long to check")
+        self.assertLess(time.time() - start, 2)
+        start = time.time()
+        remote.risky({"tool_name": "Bash", "tool_input": {"command": "curl " * 3000}})
+        self.assertLess(time.time() - start, 2)
+        # Patch contents are file text: docs that mention rm -rf are fine, the files touched are what count.
+        patch = "*** Begin Patch\n*** Add File: docs/cleanup.md\n+Run rm -rf build first.\n" + "+x\n" * 9000 + "*** End Patch"
+        self.assertEqual(remote.risky({"tool_name": "apply_patch", "tool_input": {"command": patch}}), "")
+        moved = "*** Begin Patch\n*** Update File: a.py\n*** Move to: .github/workflows/x.yml\n*** End Patch"
+        self.assertTrue(remote.risky({"tool_name": "apply_patch", "tool_input": {"command": moved}}))
+        # A command wrapped around a patch is still checked.
+        wrapped = "rm -rf ~/work; apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch\nEOF"
+        self.assertEqual(remote.risky({"tool_name": "exec_command", "tool_input": {"command": wrapped}}),
+                         "delete files recursively")
+
     def test_back_summarises_the_phone(self):
         FakeNtfy.reply_with = "allow"
         state.update(lambda d: d.__setitem__("left_at", time.time() - 120))
