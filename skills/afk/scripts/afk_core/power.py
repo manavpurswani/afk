@@ -415,7 +415,8 @@ def lid_plan(hours: float, allow_battery: bool = False) -> dict:
                 "command": f'sudo "{sys.executable}" "{ENTRY}" lid mac-force --hours {hours:g}'
                            + (" --allow-battery" if not ac else ""),
                 "say": "This Mac sleeps when the lid closes unless it's forced not to, which needs your admin "
-                       "password. The setting switches back on its own after the time you chose."}
+                       "password. Lid sleep comes back on by itself when the time is up, when you unplug, "
+                       "or when the battery gets low."}
     if SYSTEM == "Windows":
         if not ac and not allow_battery:
             return {"how": "refuse", "ok": False,

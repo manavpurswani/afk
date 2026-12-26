@@ -4,7 +4,7 @@ import os
 import shutil
 import subprocess
 
-from . import gitops, redact, state
+from . import gitops, power, redact, state
 
 WORKFLOW_PATH = ".github/workflows/afk.yml"
 
@@ -33,8 +33,45 @@ def claude_cloud(repo: str, branch: str) -> dict:
 
 
 def codex_cloud_prompt(branch: str, remote: str) -> str:
-    return (f"Repository: {remote}\nBranch: {branch}\n\n{CONTINUE_PROMPT}\n\n"
-            "When you're done, open a pull request from this branch.")
+    return (f"Repository: {remote}\nBranch: {branch}\n\n"
+            f"First check out the branch {branch} (git fetch origin {branch} && git checkout {branch}). "
+            f"{CONTINUE_PROMPT}\n\nWhen you're done, open a pull request from this branch.")
+
+
+def codex_has_cloud() -> bool:
+    """Codex CLI 0.175 and newer can start a Codex Cloud task with `codex exec --cloud`."""
+    if not shutil.which("codex"):
+        return False
+    try:
+        out = subprocess.run(["codex", "exec", "--help"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "--cloud" in (out.stdout + out.stderr)
+
+
+def codex_cloud(repo: str, branch: str, wait: float = 20.0) -> dict:
+    """Start the Codex Cloud task from here. `codex exec --cloud` streams the task until it
+    finishes, so it runs on its own in the background, with its output in ~/.afk."""
+    import time
+    prompt = codex_cloud_prompt(branch, gitops.remote_url(repo))
+    log_path = os.path.join(str(state.home()), "codex-cloud-" + branch.replace("/", "-") + ".log")
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    kwargs = power._detach_kwargs()
+    with open(log_path, "w", encoding="utf-8") as log:
+        kwargs.update(stdout=log, stderr=subprocess.STDOUT)
+        try:
+            proc = subprocess.Popen(["codex", "exec", "--cloud", prompt], cwd=repo, **kwargs)
+        except OSError as e:
+            return {"ok": False, "why": str(e), "log": log_path}
+    deadline = time.time() + wait
+    while time.time() < deadline and proc.poll() is None:
+        time.sleep(0.5)
+    if proc.poll() not in (None, 0):
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            tail = redact.mask(f.read()[-600:]).strip()
+        return {"ok": False, "why": tail or f"codex exited with {proc.returncode}", "log": log_path}
+    state.update(lambda d: d.setdefault("away", {}).__setitem__("codex_cloud", {"branch": branch, "log": log_path}))
+    return {"ok": True, "log": log_path}
 
 
 WORKFLOW = """# Added by afk (https://github.com/manavpurswani/afk).

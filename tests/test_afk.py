@@ -675,6 +675,22 @@ class SessionTests(Isolated):
                 mock.patch.object(sessions, "multiplexer", return_value="tmux"):
             self.assertNotIn("mode", sessions.plan_detach(session, "go on"))
 
+    def test_back_cancels_a_detach_that_never_happened(self):
+        dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(dummy.kill)
+        state.update(lambda d: d.setdefault("sessions", {}).__setitem__(
+            "s-back", {"session_id": "s-back", "agent": "codex", "cwd": ROOT, "pid": dummy.pid, "started": time.time()}))
+        with mock.patch.object(sessions, "multiplexer", return_value="tmux"):
+            plan = sessions.plan_detach(state.load()["sessions"]["s-back"], "go")
+        started = sessions.start_detach(plan, 5)
+        time.sleep(0.5)
+        self.assertTrue(power.pid_alive(started["waiter"]))
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "back", "--cwd", ROOT], capture_output=True, text=True,
+                              env=dict(os.environ))
+        self.assertIn("Detach is cancelled", proc.stdout)
+        time.sleep(0.5)
+        self.assertFalse(power.pid_alive(started["waiter"]))
+
     def test_detach_without_pid_does_not_launch(self):
         with mock.patch.object(sessions, "launch") as launch:
             sessions.detach_wait(json.dumps({"name": "afk-x", "cwd": "/", "cmd": ["true"], "pid": None}))
@@ -739,6 +755,36 @@ class AwayTests(Isolated):
         back = subprocess.run([sys.executable, "-I", SCRIPT, "back", "--cwd", repo], capture_output=True, text=True,
                               env=dict(os.environ))
         self.assertIn("afk/e2e", back.stdout)
+        rmtree(root)
+
+    @unittest.skipIf(platform.system() == "Windows", "fake codex is a shell script")
+    def test_codex_cloud_is_started_from_here_when_codex_can(self):
+        root, repo = make_repo(with_remote=True)
+        notes = os.path.join(root, "notes.md")
+        with open(notes, "w") as f:
+            f.write("# Handoff\n")
+        bindir = os.path.join(root, "bin")
+        os.mkdir(bindir)
+        argfile = os.path.join(root, "codex-args")
+        with open(os.path.join(bindir, "codex"), "w") as f:
+            f.write('#!/bin/sh\nif [ "$2" = "--help" ]; then echo "  --cloud  Open the session on Codex Cloud"; exit 0; fi\n'
+                    f'printf "%s\\n" "$@" > "{argfile}"\necho "thread started"\nsleep 2\n')
+        os.chmod(os.path.join(bindir, "codex"), 0o755)
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "away", "--handoff", notes, "--runner", "codex-cloud",
+                               "--branch", "afk/cloud", "--cwd", repo], capture_output=True, text=True, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Started on Codex Cloud", proc.stdout)
+        time.sleep(0.5)
+        args = open(argfile).read().splitlines()
+        self.assertEqual(args[:2], ["exec", "--cloud"])
+        self.assertIn("git checkout afk/cloud", "\n".join(args))
+        # A Codex that can't: the paste-in prompt, as before.
+        with open(os.path.join(bindir, "codex"), "w") as f:
+            f.write('#!/bin/sh\necho "no such flag"\n')
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "away", "--handoff", notes, "--runner", "codex-cloud",
+                               "--branch", "afk/cloud2", "--cwd", repo], capture_output=True, text=True, env=env)
+        self.assertIn("Paste this into Codex", proc.stdout)
         rmtree(root)
 
     def test_codex_setup_merges_without_losing_hooks(self):

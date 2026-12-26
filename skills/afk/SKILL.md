@@ -127,9 +127,11 @@ so write the notes properly.
    If keys look live, recommend test keys for unattended runs.
 3. **Pick the runner:**
    - Claude Code with a paid plan and a GitHub repo: `--runner claude-cloud`.
-   - Codex: `--runner codex-cloud`. Codex has no command to start a cloud
-     task from here, so afk prints a prompt for them to paste into Codex on
-     the web, the app or the phone.
+   - Codex: `--runner codex-cloud`. With Codex CLI 0.175 or newer, afk starts
+     the Codex Cloud task itself (`codex exec --cloud`), so the repository
+     needs a Codex Cloud environment and their ChatGPT login. Otherwise, or if
+     that fails, afk prints a prompt for them to paste into Codex on the web,
+     the ChatGPT app or the phone.
    - GitHub Actions (`--runner actions`, either agent): **opt-in only.** It
      bills an API key, separately from their subscription. Say that first.
      It needs `afk actions install`, and that workflow file committed and

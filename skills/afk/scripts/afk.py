@@ -192,7 +192,16 @@ def cmd_away(args):
         say("To bring it back: " + r["back"])
         return 0 if r["ok"] else 1
     if args.runner == "codex-cloud":
-        say("Codex has no command to start a cloud task from here. Paste this into Codex (chatgpt.com/codex, the app, or the phone):")
+        if away.codex_has_cloud():
+            r = away.codex_cloud(repo, branch)
+            if r["ok"]:
+                say("Started on Codex Cloud (codex exec --cloud). Follow it in Codex on the web or in the ChatGPT app.")
+                say(f"Its output on this computer: {r['log']}")
+                return 0
+            say("Codex couldn't start the cloud task:")
+            say("  " + r["why"].replace("\n", "\n  "))
+            say("")
+        say("Paste this into Codex on the web (chatgpt.com/codex), the ChatGPT app, or the phone:")
         say("")
         say(away.codex_cloud_prompt(branch, gitops.remote_url(repo)))
         return 0
@@ -266,6 +275,8 @@ def mark_left() -> None:
 
 def _ago(seconds: float) -> str:
     minutes = int(seconds // 60)
+    if minutes < 1:
+        return "less than a minute"
     if minutes < 60:
         return f"{minutes} min"
     return f"{minutes // 60} h {minutes % 60:02d} min"
@@ -325,7 +336,10 @@ def cmd_back(args):
             say(line)
     det = data.get("detach")
     if det:
-        say(f"Detached session: {_detach_result(det)}")
+        if not det.get("result") and power.kill(int(det.get("waiter") or 0)):
+            say("Detach is cancelled: closing the editor now ends the session as usual.")
+        else:
+            say(f"Detached session: {_detach_result(det)}")
     bg = sessions.background_sessions()
     if bg:
         tool = sessions.multiplexer()
@@ -338,6 +352,9 @@ def cmd_back(args):
             say("  Bring it back: claude --teleport")
         elif trip.get("runner") == "actions":
             say(f"  Check: gh pr list --head {trip.get('branch')}")
+        elif trip.get("runner") == "codex-cloud":
+            say("  Check it in Codex on the web or in the ChatGPT app."
+                + (f" Output here: {trip['codex_cloud']['log']}" if trip.get("codex_cloud") else ""))
         say(f"  Or look at the branch: git fetch origin && git log --oneline HEAD..origin/{trip.get('branch')}")
     cps = gitops.checkpoints(args.cwd or os.getcwd())
     if cps:
