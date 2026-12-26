@@ -80,25 +80,33 @@ def _reply_actions(cfg: dict, request_id: str) -> list:
     ]
 
 
-def poll_reply(cfg: dict, request_id: str, since: int, timeout: int, interval: float = 3.0):
-    """Return 'allow', 'deny' or None when nobody answered in time."""
+def poll_reply(cfg: dict, request_id: str, since: int, timeout: int, interval: float = 5.0):
+    """Return 'allow', 'deny' or None when nobody answered in time.
+
+    Holds one streaming connection open instead of asking again every few
+    seconds: ntfy.sh allows a burst of 60 requests and then one every 5
+    seconds, so polling would run out during a long wait. On a dropped
+    connection it reconnects, and `since` makes sure no reply is missed."""
     deadline = time.time() + timeout
-    url = f"{cfg['server']}/{cfg['reply']}/json?poll=1&since={since}"
+    url = f"{cfg['server']}/{cfg['reply']}/json?since={since}"
     while time.time() < deadline:
         try:
             req = urllib.request.Request(url, headers=_headers(cfg))
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                for line in resp.read().decode("utf-8", "replace").splitlines():
+            # ntfy sends a keepalive every 45 seconds, so 60 without a byte means the line is dead.
+            with urllib.request.urlopen(req, timeout=min(60, max(1, deadline - time.time()))) as resp:
+                for raw in resp:
                     try:
-                        event = json.loads(line)
+                        event = json.loads(raw.decode("utf-8", "replace"))
                     except ValueError:
                         continue
                     words = (event.get("message") or "").split()
                     if len(words) == 2 and words[1] == request_id and words[0] in ("allow", "deny"):
                         return words[0]
+                    if time.time() >= deadline:
+                        return None
         except (urllib.error.URLError, OSError, ValueError):
             pass
-        time.sleep(interval)
+        time.sleep(max(0, min(interval, deadline - time.time())))
     return None
 
 

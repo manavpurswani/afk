@@ -22,3 +22,11 @@ jobs:
       - run: git config --global user.email "ci@example.com" && git config --global user.name "CI"
       - run: python -m unittest discover -s tests -v
       - run: python skills/afk/scripts/afk.py doctor
+      - name: Smoke test with the real power tools (CI machines only, never a person's computer)
+        shell: bash
+        env:
+          AFK_HOME: ${{ runner.temp }}/afk-home
+        run: |
+          python skills/afk/scripts/afk.py stay --hours 0.01 || true
+          python skills/afk/scripts/afk.py status
+          python skills/afk/scripts/afk.py back

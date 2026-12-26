@@ -330,7 +330,10 @@ class FakeNtfy(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
 
+    gets = 0
+
     def do_GET(self):
+        FakeNtfy.gets += 1
         self.send_response(200)
         self.end_headers()
         last = FakeNtfy.published[-1] if FakeNtfy.published else None
@@ -379,6 +382,12 @@ class RemoteTests(Isolated):
         d = self.decide()
         self.assertEqual(d["behavior"], "deny")
         self.assertIn("phone", d["message"])
+
+    def test_waits_on_one_connection(self):
+        FakeNtfy.reply_with = "allow"
+        FakeNtfy.gets = 0
+        self.assertEqual(self.decide(), {"behavior": "allow"})
+        self.assertEqual(FakeNtfy.gets, 1)
 
     def test_no_answer_is_denied(self):
         FakeNtfy.reply_with = None
@@ -559,10 +568,10 @@ class PowerTests(Isolated):
         # On AC with plenty of charge it waits for the timer.
         with open(flag, "w") as f:
             f.write("1\n")
-        script = power.mac_restore_script(1, allow_battery=False, floor=20, every=0.2)
+        script = power.mac_restore_script(2, allow_battery=False, floor=20, every=0.2)
         start = time.time()
         subprocess.run(["/bin/sh", "-c", script], env=dict(os.environ, AFK_FAKE_POWER="ac"), timeout=20, check=True)
-        self.assertGreaterEqual(time.time() - start, 0.9)
+        self.assertGreaterEqual(time.time() - start, 1.0)  # date +%s counts whole seconds
         self.assertEqual(open(flag).read().strip(), "0")
 
     def test_dry_run_changes_nothing(self):

@@ -23,13 +23,15 @@ commands are shown below as `afk <command>`.
 
 ## What already happens on its own
 
-With the Claude Code plugin installed (or `afk setup codex --write` in
-Codex), afk's hooks already:
+With the plugin installed in Claude Code or Codex, afk's hooks already:
 
 - keep the computer awake while the agent works on a prompt, and let it sleep
   normally after; and
 - save a local checkpoint of the working tree after every turn, under
   `refs/afk/`, never pushed and never touching their files or branch.
+
+On battery below 20% (`afk settings battery_floor`), afk stops holding the
+computer awake, so an agent never drains a laptop to zero.
 
 So the computer falling asleep in the middle of a task is handled without
 anyone typing `/afk`. The skill is for when they're about to leave.
@@ -37,8 +39,10 @@ anyone typing `/afk`. The skill is for when they're about to leave.
 ## Step 1: if they're back
 
 If they say they're back ("back", "I'm back", `/afk back`), run `afk back`
-and relay its report: what was undone, the branch or pull request or cloud
-session to pick up, and any background session to reattach. If the report
+and relay its report: how long they were away, what was undone, the new
+commits and uncommitted files, what happened on the phone (including requests
+afk held for them to run themselves), and the branch, pull request, cloud
+session or background session to pick up. If the report
 says the Mac's lid-close sleep is still off, give them the exact `sudo`
 command it prints. Then stop.
 
@@ -51,7 +55,10 @@ Unless they've already said, ask once:
 
 Also run `afk doctor` (quick) so you know what this computer supports.
 
-In Codex, if `afk doctor` says the Codex hooks aren't installed, offer
+In Codex, if `afk doctor` says Codex's hooks haven't run yet: with the plugin
+installed, they open `/hooks` in Codex (Settings > Hooks in the app) and trust
+afk's hooks once; Codex skips hooks it hasn't been told to trust, and asks again
+after a plugin update. With only the skill installed (no plugin), offer
 `afk setup codex` (it prints the change) and apply it with
 `afk setup codex --write` only after they agree. Explain that the hooks are
 what keep the computer awake, save checkpoints and ask the phone.
@@ -73,7 +80,10 @@ they leave, settle it with them, in this order of preference:
    the ntfy app and subscribe to the topic it prints, then `afk remote test`
    and wait for their tap. Each time: `afk remote on`. Requests nobody
    answers are denied after 9 minutes, and the agent is told to carry on
-   with other work.
+   with other work. Some requests are never approved from a phone: deleting
+   recursively, sudo, force-pushing, piping a script from the internet,
+   dropping tables, and changing `.env`, CI or the agent's own settings. Those
+   are denied and listed for them in `afk back`. Tell them so.
 3. **No phone.** Anything that needs permission is left for later. Say so.
 
 Never loosen permissions on your own. A relaunch with broader permissions
@@ -87,7 +97,7 @@ name.
 |---|---|
 | Computer stays on, lid open | `afk stay --hours <h>`, plus `--lock` if they want the screen locked for privacy. |
 | Closing the lid | `afk lid --hours <h>`. It decides per computer. Plugged-in Windows and Linux are handled directly. A plugged-in Mac with an external screen is handled directly. A Mac without one needs their admin password: give them the `sudo` command it prints, and say it switches back by itself after the time they chose. On battery it refuses by default; offer **away** instead. Only if they insist after hearing about the heat risk, rerun with `--allow-battery`. |
-| Closing the editor | `afk detach`. It waits for the editor's session to end, then reopens the same conversation in a background terminal session (tmux or screen; a separate window on Windows) with a prompt to carry on. Combine it with `stay` or `lid`. If it says it couldn't find the running agent, give them the command it prints to run themselves after closing the editor. |
+| Closing the editor | In a Claude Code terminal session, the simplest is for them to type `/background` (or `/bg`): Claude Code's own background service takes the conversation, and `claude agents` shows it later. Otherwise run `afk detach`. It waits for the editor's session to end, then reopens the same conversation in Claude Code's background service (`claude --bg`), or for Codex in a tmux or screen session (a separate window on Windows), with a prompt to carry on. Combine it with `stay` or `lid`: a background session pauses while the computer sleeps and stops if it shuts down. If it says it couldn't find the running agent, give them the command it prints to run themselves after closing the editor. |
 | Computer will be off (shutdown, travel, low battery) | **away**, below. |
 
 Modes combine: "closing VS Code and the lid for an hour, plugged in" is
@@ -156,3 +166,5 @@ One short message:
 - Only run when asked. The hooks' automatic keep-awake and checkpoints are
   the only things afk does unasked; `afk settings auto_awake off` and
   `afk settings checkpoints off` turn them off.
+- To show what a command would change without changing it, prefix it with
+  `AFK_DRY_RUN=1`.
