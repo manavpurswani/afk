@@ -24,10 +24,11 @@ If Claude Code doesn't load it straight away, run `/reload-plugins` or restart.
 
 ```bash
 codex plugin marketplace add manavpurswani/afk
+codex plugin add afk@afk
 ```
 
-Install **afk** from `/plugins` in the Codex CLI, or the Plugins tab in the
-ChatGPT desktop app. Then trust its hooks once: `/hooks` in the CLI, or
+Or, after the first line, install **afk** from `/plugins` in the Codex CLI or
+the Plugins tab in the ChatGPT desktop app. Then trust its hooks once: `/hooks` in the CLI, or
 Settings > Hooks in the app. Codex skips a hook until you trust it, and asks
 again after each plugin update.
 
@@ -112,7 +113,8 @@ and `afk back` lists them.
 Everything is in this repository and uses only Python's standard library.
 
 **Hooks** (`hooks/claude-hooks.json`, `hooks/codex-hooks.json`). Each one runs
-`skills/afk/scripts/afk.py hook <event>`, finishes quickly, prints nothing,
+`skills/afk/scripts/afk.py hook <event>`, finishes quickly, prints nothing
+(except its allow or deny answer to a permission request),
 and never stops the agent if it fails (errors go to `~/.afk/afk.log`).
 
 | Event | What afk does |
