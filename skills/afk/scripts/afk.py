@@ -431,7 +431,24 @@ def cmd_setup(args):
 
 def cmd_settings(args):
     if args.key:
-        value = {"true": True, "false": False, "on": True, "off": False}.get(str(args.value).lower(), args.value)
+        known = hooks.settings()
+        if args.key not in known:
+            say(f"There's no setting called {args.key}. The settings are: {', '.join(known)}.")
+            return 1
+        if args.value is None:
+            say(json.dumps({args.key: known[args.key]}))
+            return 0
+        raw = str(args.value).strip().lower().rstrip("%")
+        if isinstance(known[args.key], bool):
+            value = {"true": True, "false": False, "on": True, "off": False, "yes": True, "no": False}.get(raw)
+            if value is None:
+                say(f"{args.key} is on or off.")
+                return 1
+        else:
+            if not raw.isdigit() or not 0 <= int(raw) <= 100:
+                say(f"{args.key} is a percentage from 0 to 100 (0 turns the check off).")
+                return 1
+            value = int(raw)
         state.update(lambda d: d.setdefault("settings", {}).__setitem__(args.key, value))
     say(json.dumps(hooks.settings(), indent=2))
     return 0
@@ -593,7 +610,7 @@ def build_parser():
     s.add_argument("--remove", action="store_true", help="take afk's hooks out of ~/.codex/hooks.json")
     s.set_defaults(fn=cmd_setup)
 
-    s = sub.add_parser("settings", help="show or change settings (auto_awake, checkpoints)")
+    s = sub.add_parser("settings", help="show or change settings (auto_awake, checkpoints, battery_floor)")
     s.add_argument("key", nargs="?")
     s.add_argument("value", nargs="?")
     s.set_defaults(fn=cmd_settings)

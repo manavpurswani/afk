@@ -539,6 +539,7 @@ class PowerTests(Isolated):
         if platform.system() == "Darwin":
             self.assertEqual(inner, ["caffeinate", "-i", "-s", "-t", "60", "-w", "1234"])
 
+    @unittest.skipIf(platform.system() == "Windows", "the fake systemd-inhibit is a shell script")
     def test_linux_without_logind_says_so_instead_of_pretending(self):
         # Found in a Debian container: systemd-inhibit is installed, but with no systemd-logind it
         # exits at once, and afk used to say "Keeping this computer awake" anyway.
@@ -550,6 +551,19 @@ class PowerTests(Isolated):
         self.assertNotIn("stay", state.load().get("holds", {}))
         with mock.patch.object(power, "SYSTEM", "Linux"):
             self.assertTrue(power.inhibitor_works())
+
+    def test_settings_check_what_they_are_given(self):
+        run = lambda *a: subprocess.run([sys.executable, "-I", SCRIPT, "settings", *a], capture_output=True, text=True)
+        self.assertEqual(run("battery_floor", "15%").returncode, 0)
+        self.assertEqual(power.battery_floor(), 15)
+        self.assertEqual(state.load()["settings"]["battery_floor"], 15)
+        self.assertEqual(run("battery_floor", "lots").returncode, 1)
+        self.assertEqual(run("battery_flor", "10").returncode, 1)
+        self.assertEqual(run("checkpoints", "maybe").returncode, 1)
+        self.assertEqual(run("checkpoints", "off").returncode, 0)
+        self.assertIs(state.load()["settings"]["checkpoints"], False)
+        run("checkpoints", "on")
+        run("battery_floor", "20")
 
     def test_keeper_notices_at_once_when_the_system_tool_exits(self):
         if platform.system() == "Windows":
