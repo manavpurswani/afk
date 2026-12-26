@@ -1,0 +1,13 @@
+#!/bin/sh
+# Fake pmset: reports what the test asks for and records changes in a file.
+"$(dirname "$0")/_log" pmset "$@"
+flag="${AFK_FAKE_DIR:-/tmp}/sleepdisabled"
+case "$*" in
+  "-g batt")
+    if [ "${AFK_FAKE_POWER:-ac}" = ac ]; then echo "Now drawing from 'AC Power'"; else echo "Now drawing from 'Battery Power'"; fi
+    echo " -InternalBattery-0 (id=1)	${AFK_FAKE_BATTERY:-80}%; charging; 1:00 remaining present: true" ;;
+  "-g") echo " SleepDisabled		$(cat "$flag" 2>/dev/null || echo 0)" ;;
+  "-a disablesleep 1") echo 1 > "$flag" ;;
+  "-a disablesleep 0") echo 0 > "$flag" ;;
+esac
+exit 0

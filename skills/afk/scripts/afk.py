@@ -9,7 +9,9 @@ Standard library only, so it runs anywhere Python 3.9+ does.
 import argparse
 import json
 import os
+import shlex
 import shutil
+import subprocess
 import sys
 import time
 
@@ -34,7 +36,7 @@ def cmd_status(args):
     holds = power.active_holds()
     data = state.load()
     rem = data.get("remote") or {}
-    say(f"afk {__version__} on {power.SYSTEM}")
+    say(f"afk {__version__} on " + {"Darwin": "macOS"}.get(power.SYSTEM, power.SYSTEM))
     say("Keeping awake: " + (", ".join(f"{k} until {_until(v['until'])}" for k, v in holds.items()) or "no"))
     if power.mac_sleep_disabled():
         say("Mac lid-close sleep: DISABLED (run `afk back` to restore)")
@@ -51,6 +53,7 @@ def cmd_status(args):
 
 
 def cmd_stay(args):
+    mark_left()
     seconds = int(args.hours * 3600)
     result = power.start_hold("stay", seconds, reason="afk stay")
     if not result["ok"]:
@@ -82,6 +85,7 @@ def cmd_lid(args):
     if args.action == "plan":
         say(json.dumps(power.lid_plan(args.hours, args.allow_battery), indent=2))
         return 0
+    mark_left()
     r = power.lid_start(args.hours, args.allow_battery)
     say(r["say"])
     if r.get("needs_sudo"):
@@ -103,6 +107,8 @@ def cmd_remote(args):
         return 0
     if args.action in ("on", "off"):
         cfg = remote.set_active(args.action == "on", args.timeout)
+        if args.action == "on":
+            mark_left()
         say(f"Phone approvals {args.action}." + (f" Unanswered requests are denied after {cfg['timeout'] // 60} min."
                                                 if args.action == "on" else ""))
         return 0
@@ -123,6 +129,12 @@ def cmd_remote(args):
     return 0
 
 
+def _shell_line(cmd: list) -> str:
+    if power.SYSTEM == "Windows":
+        return subprocess.list2cmdline(cmd)
+    return " ".join(shlex.quote(c) for c in cmd)
+
+
 def cmd_detach(args):
     session = (state.load().get("sessions", {}).get(args.session) if args.session
                else sessions.latest(args.cwd or os.getcwd()))
@@ -130,13 +142,20 @@ def cmd_detach(args):
     if not plan["ok"]:
         say(plan["why"])
         return 1
+    background = plan.get("mode") == "claude-bg"
     if not plan.get("pid"):
         say("afk couldn't find the running agent process, so it won't start a second copy on its own.")
         say("Close the editor, then run this in a terminal:")
-        say("  " + " ".join(sessions.launch_command(plan["name"], plan["cwd"], plan["cmd"])
-                            or plan["cmd"]))
+        line = plan["cmd"] if background else (sessions.launch_command(plan["name"], plan["cwd"], plan["cmd"]) or plan["cmd"])
+        say("  " + _shell_line(line))
         return 2
     sessions.start_detach(plan, args.wait_minutes)
+    mark_left()
+    if background:
+        say(f"Ready. Close the editor within {args.wait_minutes} minutes and Claude Code's own background service "
+            "picks the conversation up. It keeps going with no editor or terminal open, and survives sleep.")
+        say(f"To look at it later: {plan['attach']}   (or `claude agents` for the list)")
+        return 0
     say(f"Ready. Close the editor within {args.wait_minutes} minutes and the session continues in the background as {plan['name']}.")
     tool = sessions.multiplexer()
     if tool:
@@ -156,6 +175,7 @@ def cmd_away(args):
             say("  - " + hit)
         return 1
     repo, branch = made["repo"], made["branch"]
+    mark_left()
     say(f"Saved the work to branch {branch} (your current branch {made['from']} and files are unchanged).")
     state.update(lambda d: d.__setitem__("away", {"branch": branch, "repo": repo, "runner": args.runner, "at": time.time()}))
     if args.no_push or args.runner == "none":
@@ -239,6 +259,51 @@ def cmd_checkpoint(args):
     return 0
 
 
+def mark_left() -> None:
+    """Remember when they left (the first afk command of a trip), for the summary in `afk back`."""
+    state.update(lambda d: d.setdefault("left_at", time.time()))
+
+
+def _ago(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60:02d} min"
+
+
+def _detach_result(det: dict) -> str:
+    result = det.get("result")
+    if not result:
+        return "still waiting for the editor to close"
+    if isinstance(result, dict):
+        return ("running. " + result.get("attach", "")) if result.get("ok") else ("didn't start: " + result.get("why", ""))
+    return str(result)
+
+
+def while_away_summary(cwd: str, since: float) -> list:
+    lines = []
+    repo = gitops.repo_root(cwd)
+    if repo:
+        commits = gitops.git(["log", f"--since=@{int(since)}", "--format=%h %s", "--branches", "--no-merges"], repo, check=False).splitlines()
+        commits = [c for c in commits if c.strip()]
+        dirty = [line for line in gitops.git(["status", "--porcelain"], repo, check=False).splitlines() if line.strip()]
+        lines.append(f"{len(commits)} new commit{'s' if len(commits) != 1 else ''}"
+                     + (f", newest: {commits[0]}" if commits else "")
+                     + f"; {len(dirty)} file{'s' if len(dirty) != 1 else ''} changed and not committed.")
+    asked = [e for e in state.load().get("phone_log", []) if e.get("at", 0) >= since]
+    if asked:
+        counts = {}
+        for e in asked:
+            counts[e["answer"]] = counts.get(e["answer"], 0) + 1
+        names = {"allow": "allowed", "deny": "denied", "no answer": "unanswered (denied)", "held": "held for you"}
+        lines.append(f"{len(asked)} permission request{'s' if len(asked) != 1 else ''} on the phone: "
+                     + ", ".join(f"{n} {names.get(a, a)}" for a, n in counts.items()) + ".")
+        held = [e["what"] for e in asked if e["answer"] == "held"]
+        for what in held[:5]:
+            lines.append(f"  Left for you: {what}")
+    return lines
+
+
 def cmd_back(args):
     stopped = [name for name in ("stay", "lid", "turn") if power.stop_hold(name)]
     lid_win = power.lid_restore_windows() if power.SYSTEM == "Windows" else False
@@ -246,16 +311,21 @@ def cmd_back(args):
     rem = data.get("remote") or {}
     if rem.get("active"):
         remote.set_active(False)
-    say("Welcome back.")
+    left = data.get("left_at")
+    say("Welcome back." + (f" You were away {_ago(time.time() - left)}." if left else ""))
     say("Normal sleep is back on." if stopped or lid_win else "Nothing was holding the computer awake.")
     if power.mac_sleep_disabled():
-        say("Your Mac still won't sleep with the lid closed. Restore it with:")
+        say("Your Mac still won't sleep with the lid closed. It switches back by itself when the timer ends")
+        say("or you unplug. To restore it now:")
         say(f'  sudo "{sys.executable}" "{power.ENTRY}" lid mac-restore')
     if rem.get("active"):
         say("Phone approvals are off again.")
+    if left:
+        for line in while_away_summary(args.cwd or os.getcwd(), left):
+            say(line)
     det = data.get("detach")
     if det:
-        say(f"Detached session {det.get('name')}: {det.get('result') or 'still waiting for the editor to close'}")
+        say(f"Detached session: {_detach_result(det)}")
     bg = sessions.background_sessions()
     if bg:
         tool = sessions.multiplexer()
@@ -269,10 +339,16 @@ def cmd_back(args):
         elif trip.get("runner") == "actions":
             say(f"  Check: gh pr list --head {trip.get('branch')}")
         say(f"  Or look at the branch: git fetch origin && git log --oneline HEAD..origin/{trip.get('branch')}")
-        state.update(lambda d: d.__setitem__("last_away", d.pop("away", None)))
     cps = gitops.checkpoints(args.cwd or os.getcwd())
     if cps:
         say(f"Latest checkpoint here: {cps[0]['commit'][:9]} ({cps[0]['when']}).")
+
+    def tidy(d):
+        for key in ("away", "detach"):
+            if d.get(key):
+                d["last_" + key] = d.pop(key)
+        d.pop("left_at", None)
+    state.update(tidy)
     return 0
 
 
@@ -306,10 +382,18 @@ def cmd_setup(args):
         current = {}
     merged = json.loads(json.dumps(current or {}))
     hooks_obj = merged.setdefault("hooks", {})
-    for event, groups in codex_hooks_block().items():
-        kept = [g for g in hooks_obj.get(event, []) if "afk.py" not in json.dumps(g)]
-        hooks_obj[event] = kept + groups
+    for event in list(hooks_obj):
+        hooks_obj[event] = [g for g in hooks_obj.get(event, []) if "afk.py" not in json.dumps(g)]
+        if not hooks_obj[event]:
+            del hooks_obj[event]
+    if not args.remove:
+        for event, groups in codex_hooks_block().items():
+            hooks_obj[event] = hooks_obj.get(event, []) + groups
     if not args.write:
+        if not args.remove:
+            say("If you installed afk as a Codex plugin, you don't need this: the plugin brings its own hooks.")
+            say("Open /hooks in Codex once to trust them. This is for the skill-only install.")
+            say("")
         say(f"This would update {path} to:")
         say(json.dumps(merged, indent=2))
         say("Run again with --write to apply it (the old file is kept as hooks.json.afk-backup).")
@@ -319,7 +403,11 @@ def cmd_setup(args):
         shutil.copyfile(path, path + ".afk-backup")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(merged, f, indent=2)
-    say(f"Updated {path}. Start a new Codex session to load the hooks.")
+    if args.remove:
+        say(f"Removed afk's hooks from {path}. The old file is at hooks.json.afk-backup.")
+    else:
+        say(f"Updated {path}. Start a new Codex session, then open /hooks and trust afk's hooks:")
+        say("Codex skips new hooks until you do.")
     return 0
 
 
@@ -332,26 +420,78 @@ def cmd_settings(args):
 
 
 def cmd_doctor(args):
-    checks = [("python", sys.version.split()[0]), ("system", power.SYSTEM)]
-    checks.append(("keep-awake helper", "ok" if power.keeper_command(1) else "missing (Linux needs systemd-inhibit)"))
-    fallback = {"Windows": "new console window", "Darwin": "Terminal window (tmux recommended)"}.get(power.SYSTEM, "missing")
-    checks.append(("detach uses", sessions.multiplexer() or fallback))
-    for tool in ("git", "gh", "claude", "codex"):
-        checks.append((tool, "found" if shutil.which(tool) else "not found"))
-    hooks_path = os.path.join(codex_home(), "hooks.json")
-    try:
-        codex_hooks = "installed" if "afk.py" in open(hooks_path, encoding="utf-8").read() else "not installed"
-    except OSError:
-        codex_hooks = "not installed"
-    checks.append(("codex hooks", codex_hooks))
-    seen = state.load().get("sessions", {})
-    checks.append(("sessions seen by hooks", str(len(seen))))
-    for name, value in checks:
-        say(f"{name:24} {value}")
+    system = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(power.SYSTEM, power.SYSTEM)
+    say(f"afk {__version__} on {system}, Python {sys.version.split()[0]}")
+    say("")
+    rows = []
+    awake = power.keeper_command(1)
+    rows.append(("Keep awake", ("yes, " + {"Darwin": "caffeinate", "Linux": "systemd-inhibit", "Windows": "Windows power API"}
+                                .get(power.SYSTEM, "")) if awake else "no: Linux needs systemd-inhibit (part of systemd)"))
+    lid = {"Darwin": "plugged in with an external screen: yes. Otherwise it needs your password once.",
+           "Windows": "plugged in: yes. On battery afk says no.",
+           "Linux": "plugged in: yes." if awake else "no: needs systemd-inhibit"}.get(power.SYSTEM, "no")
+    rows.append(("Lid closed", lid))
+    tool = sessions.multiplexer()
+    other = tool or {"Windows": "a separate console window", "Darwin": "a new Terminal window (tmux is better)"}.get(
+        power.SYSTEM, "no: install tmux or screen")
+    editor = []
+    if shutil.which("claude"):
+        editor.append("Claude Code: " + ("its own background service" if sessions.claude_has_background() else other))
+    if shutil.which("codex") or not editor:
+        editor.append(("Codex: " if editor else "") + other)
+    rows.append(("Editor closed", "; ".join(editor)))
+    found = [t for t in ("git", "gh", "claude", "codex") if shutil.which(t)]
+    missing = [t for t in ("git", "gh", "claude", "codex") if t not in found]
+    rows.append(("Hand off", ("uses " + ", ".join(found) if found else "nothing found")
+                 + (f" (not found: {', '.join(missing)})" if missing else "")))
+    rem = state.load().get("remote") or {}
+    rows.append(("Phone approvals", ("on" if rem.get("active") else "set up, off (afk remote on)") if rem
+                 else "not set up (afk remote setup)"))
+    floor = power.battery_floor()
+    level = power.battery_percent()
+    rows.append(("Battery floor", (f"{floor}%: below it on battery, afk lets the computer sleep" if floor else "off")
+                 + (f" (now {level}%{', charging' if power.on_ac_power() else ''})" if level is not None else "")))
+    say("What works on this computer")
+    for name, value in rows:
+        say(f"  {name:17} {value}")
+    say("")
+    say("Hooks (they keep it awake while the agent works, save checkpoints and ask your phone)")
+    seen = state.load().get("hooks_seen") or {}
+    nxt = []
+    for agent, label in (("claude", "Claude Code"), ("codex", "Codex")):
+        if agent not in seen and not shutil.which(agent):
+            continue
+        if agent in seen:
+            say(f"  {label:17} ran {_ago(time.time() - seen[agent])} ago")
+        elif agent == "claude":
+            say(f"  {label:17} not seen yet. After installing the plugin, restart Claude Code.")
+        else:
+            say(f"  {label:17} not seen yet. In Codex, open /hooks and trust afk's hooks (Codex skips them until you do).")
+            nxt.append("trust afk's hooks in Codex (/hooks)")
+    if codex_user_hooks_have_afk():
+        say("  Also in ~/.codex/hooks.json, from `afk setup codex`. With the Codex plugin installed you can remove")
+        say("  that copy: afk setup codex --remove --write")
+    if not rem:
+        nxt.append("set up phone approvals if you want them: afk remote setup")
+    say("")
+    say("Next: " + ("; ".join(nxt) + "." if nxt else "nothing to set up. Run /afk (Claude Code) or $afk (Codex) before you leave."))
     return 0
 
 
+def codex_user_hooks_have_afk() -> bool:
+    try:
+        with open(os.path.join(codex_home(), "hooks.json"), encoding="utf-8") as f:
+            return "afk.py" in f.read()
+    except OSError:
+        return False
+
+
 def cmd_hook(args):
+    if args.source == "plugin" and args.agent == "codex" and codex_user_hooks_have_afk():
+        # An older `afk setup codex --write` put afk in ~/.codex/hooks.json too. Codex runs
+        # both, so let that copy do the work rather than ask the phone twice.
+        sys.stdin.read()
+        return 0
     return hooks.run(args.event, args.agent or "")
 
 
@@ -425,6 +565,7 @@ def build_parser():
     s = sub.add_parser("setup", help="install afk's hooks for Codex")
     s.add_argument("agent", choices=["codex", "claude"])
     s.add_argument("--write", action="store_true")
+    s.add_argument("--remove", action="store_true", help="take afk's hooks out of ~/.codex/hooks.json")
     s.set_defaults(fn=cmd_setup)
 
     s = sub.add_parser("settings", help="show or change settings (auto_awake, checkpoints)")
@@ -437,6 +578,7 @@ def build_parser():
     s = sub.add_parser("hook", help=argparse.SUPPRESS)
     s.add_argument("event", choices=["session-start", "prompt", "stop", "session-end", "permission"])
     s.add_argument("--agent", choices=["claude", "codex"])
+    s.add_argument("--from", dest="source", choices=["plugin", "user"], default="user")
     s.set_defaults(fn=cmd_hook)
     return p
 
@@ -444,10 +586,17 @@ def build_parser():
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["_keeper"]:
-        power.keeper_windows(int(argv[1]), "--restore-lid" in argv)
+        floor = int(argv[argv.index("--floor") + 1]) if "--floor" in argv else hooks.settings().get("battery_floor")
+        power.keeper(int(argv[1]), lid="--lid" in argv or "--restore-lid" in argv, floor=floor)
         return 0
     if argv[:1] == ["_detach-wait"]:
         sessions.detach_wait(argv[1])
+        return 0
+    if not argv:
+        cmd_status(None)
+        say("")
+        say("Before you leave: afk stay | lid | detach | away.  When you're back: afk back.")
+        say("First time here? afk doctor checks what works on this computer.  All commands: afk --help")
         return 0
     args = build_parser().parse_args(argv)
     if getattr(args, "timeout", None):

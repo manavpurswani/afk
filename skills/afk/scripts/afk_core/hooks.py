@@ -13,9 +13,15 @@ TURN_SECONDS = 3 * 3600  # a single turn longer than this is unusual; the hold e
 
 
 def settings() -> dict:
-    defaults = {"auto_awake": True, "checkpoints": True}
+    defaults = {"auto_awake": True, "checkpoints": True, "battery_floor": power.DEFAULT_BATTERY_FLOOR}
     defaults.update(state.load().get("settings") or {})
     return defaults
+
+
+def seen(agent: str) -> None:
+    """Note that this agent's hooks ran, so `afk doctor` can tell they're installed and trusted."""
+    import time
+    state.update(lambda d: d.setdefault("hooks_seen", {}).__setitem__(agent or "unknown", time.time()))
 
 
 def read_payload() -> dict:
@@ -43,7 +49,9 @@ def _handle(event: str, payload: dict, agent_hint: str):
     cwd = payload.get("cwd") or "."
     if event == "session-start":
         sessions.record(payload, agent_hint)
+        seen(agent_hint)
     elif event == "prompt":
+        seen(agent_hint)
         if cfg["auto_awake"]:
             power.start_hold("turn", TURN_SECONDS, reason="agent working")
         if not state.load().get("last_session"):

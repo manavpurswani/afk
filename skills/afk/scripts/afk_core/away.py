@@ -136,8 +136,8 @@ jobs:
 
 # Pinned so a new release can't change what runs with your keys. Both were at
 # least two weeks old when pinned.
-CLAUDE_CODE_VERSION = "2.1.334"
-CODEX_VERSION = "0.172.0"
+CLAUDE_CODE_VERSION = "2.1.346"
+CODEX_VERSION = "0.177.3"
 
 
 def workflow_text() -> str:

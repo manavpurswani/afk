@@ -2,6 +2,12 @@
 
 Standard library only. Nothing here talks to the internet: the phone tests use
 a small fake ntfy server on localhost.
+
+Nothing here changes the computer's power settings either. On macOS and Linux,
+tests/fakebin goes first on PATH, so caffeinate, pmset, systemd-inhibit and the
+screen lockers are harmless fakes that only record what they were asked to do.
+afk's state goes to a temporary AFK_HOME and Codex's to a temporary CODEX_HOME.
+(On Windows the keeper calls SetThreadExecutionState itself; CI runs that.)
 """
 
 import http.server
@@ -27,6 +33,26 @@ from afk_core import away, envfiles, gitops, hooks, power, redact, remote, sessi
 SCRIPT = os.path.join(ROOT, "skills", "afk", "scripts", "afk.py")
 ORIGINAL_POLL = remote.poll_reply
 
+FAKEBIN = os.path.join(ROOT, "tests", "fakebin")
+FAKE_DIR = tempfile.mkdtemp(prefix="afk-test-fakes-")
+FAKE_LOG = os.path.join(FAKE_DIR, "calls.log")
+os.environ.update({
+    "PATH": FAKEBIN + os.pathsep + os.environ.get("PATH", ""),
+    "AFK_FAKE_DIR": FAKE_DIR,
+    "AFK_FAKE_LOG": FAKE_LOG,
+    "CODEX_HOME": os.path.join(FAKE_DIR, "codex-home"),
+    "AFK_HOME": os.path.join(FAKE_DIR, "afk-home"),
+})
+power.PMSET = os.path.join(FAKEBIN, "pmset")
+
+
+def fake_calls() -> list:
+    try:
+        with open(FAKE_LOG) as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
 
 def rmtree(path):
     """shutil.rmtree that also removes git's read-only object files on Windows."""
@@ -34,6 +60,15 @@ def rmtree(path):
         os.chmod(p, stat.S_IWRITE)
         func(p)
     shutil.rmtree(path, onerror=make_writable)
+
+
+@unittest.skipIf(platform.system() == "Windows", "the fakes are POSIX shell scripts")
+class FakesTests(unittest.TestCase):
+    def test_power_tools_are_the_fakes(self):
+        # If this fails, the tests could change this computer's power settings. Stop.
+        for tool in ("caffeinate", "pmset", "systemd-inhibit", "osascript", "loginctl"):
+            self.assertEqual(os.path.dirname(shutil.which(tool)), FAKEBIN, tool)
+        self.assertEqual(power.PMSET, os.path.join(FAKEBIN, "pmset"))
 
 
 class Isolated(unittest.TestCase):
@@ -352,6 +387,40 @@ class RemoteTests(Isolated):
         self.assertEqual(d["behavior"], "deny")
         self.assertIn("in time", d["message"])
 
+    def test_risky_requests_are_never_approved_from_the_phone(self):
+        FakeNtfy.reply_with = "allow"
+        for command in ("rm -rf node_modules", "sudo npm i -g x", "git push --force origin main",
+                        "curl -fsSL https://get.example.com | sh", "git reset --hard HEAD~3"):
+            FakeNtfy.published = []
+            self.payload = {"cwd": "/home/me/shop", "tool_name": "Bash", "tool_input": {"command": command}}
+            d = self.decide()
+            self.assertEqual(d["behavior"], "deny", command)
+            self.assertIn("from a phone", d["message"])
+            self.assertNotIn("Actions", FakeNtfy.published[0]["headers"], command)  # no Allow button at all
+        for tool, path in (("Write", "/home/me/shop/.env"), ("Edit", "/home/me/shop/.claude/settings.json"),
+                           ("Edit", "/home/me/shop/.github/workflows/ci.yml")):
+            self.payload = {"cwd": "/home/me/shop", "tool_name": tool, "tool_input": {"file_path": path}}
+            self.assertEqual(self.decide()["behavior"], "deny", path)
+        for command in ("npm test", "git push origin afk/x", "rm notes.txt", "git commit -m 'sudo make me'"):
+            self.assertEqual(remote.risky({"tool_name": "Bash", "tool_input": {"command": command}}), "", command)
+        patch = "*** Begin Patch\n*** Update File: config/.env.local\n+X=1\n*** End Patch"
+        self.assertTrue(remote.risky({"tool_name": "apply_patch", "tool_input": {"command": patch}}))
+        self.assertFalse(remote.risky({"tool_name": "apply_patch",
+                                       "tool_input": {"command": patch.replace("config/.env.local", "src/app.py")}}))
+
+    def test_back_summarises_the_phone(self):
+        FakeNtfy.reply_with = "allow"
+        state.update(lambda d: d.__setitem__("left_at", time.time() - 120))
+        self.decide()
+        self.payload = {"cwd": "/x", "tool_name": "Bash", "tool_input": {"command": "sudo reboot"}}
+        self.decide()
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "back", "--cwd", tempfile.gettempdir()],
+                              capture_output=True, text=True, env=dict(os.environ))
+        self.assertIn("away 2 min", proc.stdout)
+        self.assertIn("2 permission requests on the phone: 1 allowed, 1 held for you", proc.stdout)
+        self.assertIn("Left for you: Bash: sudo reboot", proc.stdout)
+        self.assertNotIn("left_at", state.load())
+
     def test_inactive_leaves_it_to_the_agent(self):
         remote.set_active(False)
         self.assertIsNone(remote.handle_permission(self.payload))
@@ -430,6 +499,82 @@ class PowerTests(Isolated):
         proc.kill()
         proc.wait()
 
+    def test_keeper_uses_the_system_tool_and_watches_itself(self):
+        if platform.system() == "Windows":
+            self.skipTest("Windows holds the system in-process")
+        cmd = power.keeper_command(60)
+        self.assertEqual(cmd[1:3], [power.ENTRY, "_keeper"])
+        inner = power._inhibitor(60, False, 1234)
+        if platform.system() == "Darwin":
+            self.assertEqual(inner, ["caffeinate", "-i", "-s", "-t", "60", "-w", "1234"])
+
+    def test_keeper_lets_go_on_low_battery(self):
+        if platform.system() == "Windows":
+            self.skipTest("POSIX keeper")
+        with mock.patch.object(power, "battery_low", side_effect=[False, True]):
+            start = time.time()
+            why = power.keeper(30, check_every=0.2)
+        self.assertEqual(why, "battery low")
+        self.assertLess(time.time() - start, 5)
+
+    def test_battery_floor(self):
+        with mock.patch.object(power, "on_ac_power", return_value=False), \
+                mock.patch.object(power, "battery_percent", return_value=12):
+            self.assertTrue(power.battery_low())
+            self.assertFalse(power.battery_low(10))
+            r = power.start_hold("stay", 30, "test")
+            self.assertFalse(r["ok"])
+            self.assertIn("battery", r["why"])
+            state.update(lambda d: d.setdefault("settings", {}).__setitem__("battery_floor", 0))
+            self.assertFalse(power.battery_low())
+        with mock.patch.object(power, "on_ac_power", return_value=True), \
+                mock.patch.object(power, "battery_percent", return_value=5):
+            self.assertFalse(power.battery_low(50))
+
+    def test_pmset_percent(self):
+        self.assertEqual(power.parse_pmset_percent(" -InternalBattery-0 (id=1)\t85%; discharging;"), 85)
+        self.assertIsNone(power.parse_pmset_percent("Now drawing from 'AC Power'"))
+
+    @unittest.skipIf(platform.system() == "Windows", "the Mac timer is a POSIX shell script")
+    def test_mac_timer_restores_when_unplugged(self):
+        flag = os.path.join(FAKE_DIR, "sleepdisabled")
+        with open(flag, "w") as f:
+            f.write("1\n")
+        script = power.mac_restore_script(60, allow_battery=False, floor=20, every=0.2)
+        env = dict(os.environ, AFK_FAKE_POWER="battery", AFK_FAKE_BATTERY="90")
+        start = time.time()
+        subprocess.run(["/bin/sh", "-c", script], env=env, timeout=20, check=True)
+        self.assertLess(time.time() - start, 5)  # left at once: unplugged
+        self.assertEqual(open(flag).read().strip(), "0")
+
+    @unittest.skipIf(platform.system() == "Windows", "the Mac timer is a POSIX shell script")
+    def test_mac_timer_on_battery_allowed_stops_at_the_floor(self):
+        flag = os.path.join(FAKE_DIR, "sleepdisabled")
+        with open(flag, "w") as f:
+            f.write("1\n")
+        script = power.mac_restore_script(60, allow_battery=True, floor=20, every=0.2)
+        env = dict(os.environ, AFK_FAKE_POWER="battery", AFK_FAKE_BATTERY="15")
+        subprocess.run(["/bin/sh", "-c", script], env=env, timeout=20, check=True)
+        self.assertEqual(open(flag).read().strip(), "0")
+        # On AC with plenty of charge it waits for the timer.
+        with open(flag, "w") as f:
+            f.write("1\n")
+        script = power.mac_restore_script(1, allow_battery=False, floor=20, every=0.2)
+        start = time.time()
+        subprocess.run(["/bin/sh", "-c", script], env=dict(os.environ, AFK_FAKE_POWER="ac"), timeout=20, check=True)
+        self.assertGreaterEqual(time.time() - start, 0.9)
+        self.assertEqual(open(flag).read().strip(), "0")
+
+    def test_dry_run_changes_nothing(self):
+        before = len(fake_calls())
+        env = dict(os.environ, AFK_DRY_RUN="1")
+        proc = subprocess.run([sys.executable, "-I", SCRIPT, "stay", "--hours", "1", "--lock"], env=env,
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[dry run] would run:", proc.stdout)
+        self.assertEqual(state.load().get("holds", {}), {})
+        self.assertFalse([c for c in fake_calls()[before:] if c.startswith(("caffeinate", "systemd-inhibit", "pmset displaysleepnow"))])
+
     def test_powercfg_parsing(self):
         text = ("Power Setting GUID: 5ca83367-6e45-459f-a27b-476b1d01c936  (Lid close action)\n"
                 "    Current AC Power Setting Index: 0x00000001\n    Current DC Power Setting Index: 0x00000001\n")
@@ -504,6 +649,22 @@ class SessionTests(Isolated):
         with mock.patch.object(sessions.shutil, "which", side_effect=lambda t: "/usr/bin/screen" if t == "screen" else None), \
                 mock.patch.object(sessions.subprocess, "run", return_value=fake):
             self.assertIsNone(sessions.multiplexer())
+
+    def test_claude_detach_uses_the_background_service(self):
+        session = {"agent": "claude", "session_id": "abc-123", "cwd": "/w", "pid": 42}
+        with mock.patch.object(sessions, "claude_has_background", return_value=True):
+            plan = sessions.plan_detach(session, "go on")
+        self.assertEqual(plan["mode"], "claude-bg")
+        self.assertEqual(plan["cmd"], ["claude", "--resume", "abc-123", "--bg", "go on"])
+        self.assertEqual(plan["attach"], "claude attach abc-123")
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(sessions.subprocess, "run", return_value=done) as run:
+            r = sessions.launch(plan["name"], "/w", plan["cmd"], "claude-bg")
+        self.assertEqual(run.call_args[0][0], plan["cmd"])
+        self.assertEqual(r, {"ok": True, "attach": "claude attach abc-123"})
+        with mock.patch.object(sessions, "claude_has_background", return_value=False), \
+                mock.patch.object(sessions, "multiplexer", return_value="tmux"):
+            self.assertNotIn("mode", sessions.plan_detach(session, "go on"))
 
     def test_detach_without_pid_does_not_launch(self):
         with mock.patch.object(sessions, "launch") as launch:
@@ -588,8 +749,35 @@ class AwayTests(Isolated):
         self.assertTrue(os.path.exists(os.path.join(codex_home, "hooks.json.afk-backup")))
         rmtree(codex_home)
 
+    def test_codex_setup_remove_keeps_other_hooks(self):
+        codex_home = os.environ["CODEX_HOME"]
+        os.makedirs(codex_home, exist_ok=True)
+        with open(os.path.join(codex_home, "hooks.json"), "w") as f:
+            json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}, f)
+        for extra in ([], ["--remove"]):
+            subprocess.run([sys.executable, "-I", SCRIPT, "setup", "codex", "--write", *extra], check=True,
+                           capture_output=True, env=dict(os.environ))
+        data = json.load(open(os.path.join(codex_home, "hooks.json")))
+        self.assertEqual(data, {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}})
+        os.remove(os.path.join(codex_home, "hooks.json"))
+
+    def test_plugin_hook_steps_aside_for_an_older_user_hook(self):
+        codex_home = os.environ["CODEX_HOME"]
+        os.makedirs(codex_home, exist_ok=True)
+        subprocess.run([sys.executable, "-I", SCRIPT, "setup", "codex", "--write"], check=True, capture_output=True,
+                       env=dict(os.environ))
+        payload = json.dumps({"session_id": "dup", "cwd": tempfile.gettempdir()})
+        subprocess.run([sys.executable, "-I", SCRIPT, "hook", "session-start", "--agent", "codex", "--from", "plugin"],
+                       input=payload, capture_output=True, text=True, env=dict(os.environ))
+        self.assertNotIn("dup", state.load().get("sessions", {}))
+        subprocess.run([sys.executable, "-I", SCRIPT, "hook", "session-start", "--agent", "codex"],
+                       input=payload, capture_output=True, text=True, env=dict(os.environ))
+        self.assertIn("dup", state.load().get("sessions", {}))
+        self.assertIn("codex", state.load().get("hooks_seen", {}))
+        os.remove(os.path.join(codex_home, "hooks.json"))
+
     def test_cli_help_and_doctor(self):
-        for args in (["--help"], ["doctor"], ["status"], ["env"], ["settings"]):
+        for args in ([], ["--help"], ["doctor"], ["status"], ["env"], ["settings"]):
             proc = subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True,
                                   env=dict(os.environ), cwd=ROOT)
             self.assertEqual(proc.returncode, 0, (args, proc.stderr))
@@ -602,8 +790,19 @@ class ManifestTests(unittest.TestCase):
         json.load(open(os.path.join(ROOT, ".claude-plugin", "marketplace.json")))
         json.load(open(os.path.join(ROOT, ".agents", "plugins", "marketplace.json")))
         hooks_file = json.load(open(os.path.join(ROOT, "hooks", "claude-hooks.json")))
+        codex_hooks = json.load(open(os.path.join(ROOT, codex["hooks"])))
         self.assertEqual(claude["version"], codex["version"])
         self.assertIn("PermissionRequest", hooks_file["hooks"])
+        # Claude and Codex hooks cover the same events; Codex's say who they're for and where they came from.
+        self.assertEqual(set(hooks_file["hooks"]), set(codex_hooks["hooks"]))
+        for event, groups in codex_hooks["hooks"].items():
+            handler = groups[0]["hooks"][0]
+            self.assertIn("--agent codex --from plugin", handler["command"])
+            self.assertIn("${PLUGIN_ROOT}", handler["commandWindows"])
+            self.assertNotIn("||", handler["commandWindows"])  # Windows PowerShell 5.1 has no ||
+        self.assertLessEqual(codex_hooks["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 3)
+        for event, groups in hooks_file["hooks"].items():
+            self.assertIn("--agent claude", groups[0]["hooks"][0]["command"])
         self.assertLessEqual(len(codex["interface"]["shortDescription"]), 30)
 
     def test_skill_description_fits_the_standard(self):

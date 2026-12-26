@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fake caffeinate for the tests: never touches power settings. Sleeps for -t,
+# or until the -w process exits, like the real one.
+"$(dirname "$0")/_log" caffeinate "$@"
+t=5; w=""
+while [ $# -gt 0 ]; do
+  case "$1" in -t) t="$2"; shift ;; -w) w="$2"; shift ;; esac
+  shift
+done
+end=$(( $(date +%s) + t ))
+while [ "$(date +%s)" -lt "$end" ]; do
+  if [ -n "$w" ] && ! kill -0 "$w" 2>/dev/null; then exit 0; fi
+  sleep 0.2
+done

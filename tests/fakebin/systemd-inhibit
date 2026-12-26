@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fake systemd-inhibit: skips its own options and runs the command it wraps.
+"$(dirname "$0")/_log" systemd-inhibit "$@"
+while [ $# -gt 0 ]; do case "$1" in --*) shift ;; *) break ;; esac; done
+exec "$@"

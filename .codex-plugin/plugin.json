@@ -40,5 +40,6 @@
     ],
     "composerIcon": "./assets/icon.svg",
     "logo": "./assets/icon.svg"
-  }
+  },
+  "hooks": "./hooks/codex-hooks.json"
 }

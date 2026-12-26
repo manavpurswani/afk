@@ -103,13 +103,26 @@ def latest(cwd: str = None) -> dict:
     return candidates[0] if candidates else {}
 
 
-def resume_command(session: dict, prompt: str, extra_args=None) -> list:
+def resume_command(session: dict, prompt: str, extra_args=None, background: bool = False) -> list:
     agent = session.get("agent", "claude")
     sid = session.get("session_id")
     extra = list(extra_args or [])
     if agent == "codex":
         return ["codex", "resume", *([sid] if sid else ["--last"]), *extra, prompt]
-    return ["claude", *(["--resume", sid] if sid else ["--continue"]), *extra, prompt]
+    # --bg hands the conversation to Claude Code's own background service, which
+    # keeps it running with no terminal or editor open, and across sleep.
+    return ["claude", *(["--resume", sid] if sid else ["--continue"]), *(["--bg"] if background else []), *extra, prompt]
+
+
+def claude_has_background() -> bool:
+    """True when this Claude Code can run sessions in its background service (claude --bg)."""
+    if not shutil.which("claude"):
+        return False
+    try:
+        out = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "--bg" in (out.stdout + out.stderr)
 
 
 def _screen_usable() -> bool:
@@ -150,7 +163,13 @@ def launch_command(name: str, cwd: str, cmd: list) -> list:
     return []
 
 
-def launch(name: str, cwd: str, cmd: list) -> dict:
+def launch(name: str, cwd: str, cmd: list, mode: str = "") -> dict:
+    if mode == "claude-bg":
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        if proc.returncode != 0:
+            return {"ok": False, "why": (proc.stderr or proc.stdout).strip()[-400:]}
+        sid = cmd[cmd.index("--resume") + 1] if "--resume" in cmd else ""
+        return {"ok": True, "attach": f"claude attach {sid}" if sid else "claude agents"}
     if SYSTEM == "Windows":
         flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
         try:
@@ -177,6 +196,12 @@ def plan_detach(session: dict, prompt: str, extra_args=None) -> dict:
     if not session:
         return {"ok": False, "why": "afk hasn't seen a session here yet. Its hooks record sessions when they start; "
                                     "start a new session or check that the hooks are installed (afk doctor)."}
+    if session.get("agent", "claude") == "claude" and claude_has_background():
+        sid = session.get("session_id") or ""
+        return {"ok": True, "mode": "claude-bg", "name": f"afk-{(sid or 'last')[:8]}",
+                "cmd": resume_command(session, prompt, extra_args, background=True),
+                "cwd": session.get("cwd"), "pid": session.get("pid"),
+                "attach": f"claude attach {sid}" if sid else "claude agents"}
     if SYSTEM == "Linux" and not multiplexer():
         return {"ok": False, "why": "Detach needs tmux or screen. Install one (for example sudo apt install tmux) and try again."}
     name = f"afk-{(session.get('session_id') or 'last')[:8]}"
@@ -186,7 +211,7 @@ def plan_detach(session: dict, prompt: str, extra_args=None) -> dict:
 
 def start_detach(plan: dict, wait_minutes: int = 30) -> dict:
     """Spawn the waiter. It launches the background session once the editor's agent exits."""
-    spec = json.dumps({"name": plan["name"], "cwd": plan["cwd"], "cmd": plan["cmd"],
+    spec = json.dumps({"name": plan["name"], "cwd": plan["cwd"], "cmd": plan["cmd"], "mode": plan.get("mode", ""),
                        "pid": plan.get("pid"), "deadline": time.time() + wait_minutes * 60})
     waiter = [sys.executable, power.ENTRY, "_detach-wait", spec]
     pid = power.spawn_detached(waiter)
@@ -208,7 +233,7 @@ def detach_wait(spec_json: str) -> None:
         state.update(lambda d: d.get("detach", {}).__setitem__("result", "editor never closed"))
         return
     time.sleep(2)
-    result = launch(spec["name"], spec["cwd"], spec["cmd"])
+    result = launch(spec["name"], spec["cwd"], spec["cmd"], spec.get("mode", ""))
     state.log(f"detach: launched {spec['name']}: {result}")
     state.update(lambda d: d.get("detach", {}).__setitem__("result", result))
     try:

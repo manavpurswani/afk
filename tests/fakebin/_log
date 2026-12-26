@@ -1,0 +1,4 @@
+#!/bin/sh
+# Shared by the fake tools: record a call in $AFK_FAKE_LOG.
+[ -n "$AFK_FAKE_LOG" ] && printf '%s\n' "$*" >> "$AFK_FAKE_LOG"
+exit 0

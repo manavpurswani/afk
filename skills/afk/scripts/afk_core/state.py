@@ -74,6 +74,8 @@ def load() -> dict:
 
 
 def save(data: dict) -> None:
+    if os.environ.get("AFK_DRY_RUN", "") not in ("", "0"):
+        return  # a dry run changes nothing, afk's own state included
     folder = _ready_folder()
     fd, tmp = tempfile.mkstemp(dir=str(folder), prefix=".state-", suffix=".json")
     try:

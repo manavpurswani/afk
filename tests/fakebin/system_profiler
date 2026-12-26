@@ -1,0 +1,3 @@
+#!/bin/sh
+"$(dirname "$0")/_log" system_profiler "$@"
+if [ -n "$AFK_FAKE_DISPLAYS" ]; then echo "$AFK_FAKE_DISPLAYS"; else echo "{}"; fi

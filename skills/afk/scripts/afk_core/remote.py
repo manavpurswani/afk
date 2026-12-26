@@ -7,6 +7,7 @@ so they work like passwords. Anything that isn't answered in time is denied.
 """
 
 import json
+import re
 import secrets
 import time
 import urllib.error
@@ -126,6 +127,61 @@ def describe_tool(payload: dict) -> str:
     return f"{tool}: {detail}" if detail else str(tool)
 
 
+# Things afk never approves from a phone. A tap on a lock screen is too easy to get
+# wrong for these, so they're denied and left for the person at the keyboard.
+_RISKY_COMMANDS = [
+    (re.compile(r"\brm\s+(-\w*[rR]\w*f|-\w*f\w*[rR]|-[rR]\s+-f|-f\s+-[rR]|--recursive|--force)"), "delete files recursively"),
+    (re.compile(r"(^|[;&|(]\s*|\s)(sudo|doas|su)\s"), "run something as administrator"),
+    (re.compile(r"\bgit\s+push\b[^;&|]*(\s--force\b|\s--force-with-lease\b|\s-f\b|\s--mirror\b|\s--delete\b|\s-d\b|\s\+\S|\s:\S)"),
+     "force-push or delete a remote branch"),
+    (re.compile(r"\bgit\s+(reset\s+--hard|clean\s+-\w*f|checkout\s+--\s|restore\s|branch\s+-D|stash\s+(drop|clear)|filter-branch|filter-repo|reflog\s+expire)"),
+     "throw away work in git"),
+    (re.compile(r"\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^;&]*\|\s*(sudo\s+)?(\w*sh|python3?|node|iex|Invoke-Expression)\b", re.I),
+     "run a script straight from the internet"),
+    (re.compile(r"\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA)\b|\bDELETE\s+FROM\s+\w+\s*;?\s*$", re.I), "delete database data"),
+    (re.compile(r"\bmkfs\b|\bdd\s[^;&|]*\bof=/dev/|>\s*/dev/(sd|disk|nvme)|\bdiskutil\s+(erase|partition)|\bformat\s+[a-z]:", re.I),
+     "write to a disk directly"),
+    (re.compile(r"\bchmod\s+(-R\s+)?[0-7]?777\b|\bchown\s+-R\b"), "change file permissions widely"),
+    (re.compile(r"\b(gh\s+repo\s+(delete|edit\s[^;&|]*--visibility)|gh\s+secret\s|gh\s+release\s+delete|npm\s+publish|twine\s+upload|cargo\s+publish)\b"),
+     "publish, delete or change something on GitHub or a package registry"),
+]
+# Files whose change can leak a secret, change CI, or change what the agent itself is allowed to do.
+_RISKY_PATH = re.compile(
+    r"(^|[/\\\s])(\.env(\.[^/\\\s]*)?|\.ssh[/\\]|\.aws[/\\]|\.npmrc|\.pypirc|\.netrc|id_(rsa|ed25519|ecdsa)"
+    r"|\.github[/\\]workflows[/\\]|\.claude[/\\]settings[^/\\\s]*\.json|\.codex[/\\]|hooks\.json|\.git[/\\]hooks[/\\])", re.I)
+
+
+def risky(payload: dict) -> str:
+    """Why this request must not be approved from a phone, or '' if it can be."""
+    tool_input = payload.get("tool_input") or payload.get("input") or {}
+    texts = []
+    if isinstance(tool_input, dict):
+        for key in ("command", "cmd", "file_path", "path", "notebook_path"):
+            value = tool_input.get(key)
+            if value:
+                texts.append(" ".join(value) if isinstance(value, list) else str(value))
+    elif tool_input:
+        texts.append(str(tool_input))
+    tool = str(payload.get("tool_name") or "")
+    for text in texts:
+        for pattern, why in _RISKY_COMMANDS:
+            if pattern.search(text):
+                return why
+        paths = re.findall(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", text, re.M) if "*** Begin Patch" in text else [text]
+        if tool not in ("Bash", "shell", "exec_command") or "*** Begin Patch" in text:
+            if any(_RISKY_PATH.search(p) for p in paths):
+                return "change secrets, CI or the agent's own settings"
+    return ""
+
+
+def _remember(what: str, answer: str) -> None:
+    def change(d):
+        log = d.setdefault("phone_log", [])
+        log.append({"at": time.time(), "what": redact.shorten(what, 80), "answer": answer})
+        del log[:-50]
+    state.update(change)
+
+
 def decision_json(behavior: str, message: str = "") -> str:
     decision = {"behavior": behavior}
     if behavior == "deny" and message:
@@ -140,12 +196,25 @@ def handle_permission(payload: dict):
         return None
     project = (payload.get("cwd") or "").rstrip("/\\").split("/")[-1].split("\\")[-1] or "your project"
     what = redact.shorten(redact.mask(describe_tool(payload)), 300)
+    why = risky(payload)
+    if why:
+        _remember(what, "held")
+        try:
+            publish(cfg, f"Agent in {project} wants to {why}",
+                    what + "\n\nafk doesn't approve this from a phone. It's denied for now; "
+                           "the agent carries on with other work and leaves it for you.", priority="high", tags="no_entry")
+        except (urllib.error.URLError, OSError):
+            pass
+        return decision_json("deny", f"afk doesn't approve requests to {why} from a phone, so this was denied. "
+                                     "Don't retry it or look for a way around it. Carry on with other work, and "
+                                     "leave a note so the person can run it themselves when they're back.")
     try:
         answer = ask(cfg, f"Agent in {project} wants permission", what)
     except (urllib.error.URLError, OSError) as e:
         state.log(f"permission: couldn't reach ntfy ({e.__class__.__name__})")
         return decision_json("deny", "afk couldn't reach the phone, so this was denied. Try a way that doesn't need this permission, or stop and leave a note.")
     state.log(f"permission: {answer or 'no answer'} for {redact.shorten(what, 80)}")
+    _remember(what, answer or "no answer")
     if answer == "allow":
         return decision_json("allow")
     if answer == "deny":

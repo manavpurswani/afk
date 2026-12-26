@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -25,7 +26,22 @@ SYSTEM = platform.system()  # "Darwin", "Linux" or "Windows"
 
 ENTRY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "afk.py")
 
+# Names of the helper processes afk starts. kill() only ever stops one of these.
 _KEEPER_NAMES = ("caffeinate", "systemd-inhibit", "python", "Python", "sleep", "pmset")
+
+# The Mac lid mode runs as root, so it never looks pmset up on PATH.
+PMSET = "/usr/bin/pmset"
+
+DEFAULT_BATTERY_FLOOR = 20  # percent: below this on battery, afk lets the computer sleep
+
+
+def dry_run() -> bool:
+    """AFK_DRY_RUN=1: print what would change instead of changing it."""
+    return os.environ.get("AFK_DRY_RUN", "") not in ("", "0")
+
+
+def _would(cmd) -> None:
+    print("[dry run] would run: " + (" ".join(cmd) if isinstance(cmd, list) else str(cmd)))
 
 
 # ---------------------------------------------------------------- processes
@@ -45,6 +61,9 @@ def _detach_kwargs() -> dict:
 
 def spawn_detached(cmd: list) -> int:
     """Start a process that outlives this one and the editor. Returns its pid."""
+    if dry_run():
+        _would(cmd)
+        return 0
     try:
         proc = subprocess.Popen(cmd, **_detach_kwargs())
     except OSError:
@@ -104,43 +123,107 @@ def _run(cmd: list, timeout: int = 20) -> str:
 # ---------------------------------------------------------------- keep awake
 
 def keeper_command(seconds: int, lid: bool = False) -> list:
+    """The process that holds the computer awake. It's afk itself on every system,
+    so it can let go early when the battery runs low; it uses the system's own
+    tool (caffeinate, systemd-inhibit, SetThreadExecutionState) to do the holding."""
     seconds = max(1, int(seconds))
+    if not _inhibitor(seconds, lid, os.getpid()) and SYSTEM != "Windows":
+        return []
+    cmd = [sys.executable or "python3", ENTRY, "_keeper", str(seconds)]
+    if lid:
+        cmd.append("--lid")
+    return cmd
+
+
+def _inhibitor(seconds: int, lid: bool, watch_pid: int) -> list:
+    """The system tool that does the holding, or [] if there is none."""
     if SYSTEM == "Darwin":
         # -i: no idle sleep. -s: no system sleep while on AC power (this is what
         # keeps a plugged-in Mac with an external screen awake with the lid shut).
+        # -w: let go if the keeper dies, so a crash never leaves a hold behind.
         # The display may still turn off, which is fine and saves power.
-        return ["caffeinate", "-i", "-s", "-t", str(seconds)]
+        return ["caffeinate", "-i", "-s", "-t", str(seconds), "-w", str(watch_pid)]
     if SYSTEM == "Linux":
         if not shutil.which("systemd-inhibit"):
             return []
         what = "idle:sleep:handle-lid-switch" if lid else "idle:sleep"
         return ["systemd-inhibit", f"--what={what}", "--who=afk", "--why=An AI agent is working",
                 "--mode=block", "sleep", str(seconds)]
-    if SYSTEM == "Windows":
-        cmd = [sys.executable, ENTRY, "_keeper", str(seconds)]
-        if lid:
-            cmd.append("--restore-lid")
-        return cmd
     return []
 
 
-def keeper_windows(seconds: int, restore_lid: bool) -> None:
-    """Runs as its own process on Windows. Holds the system awake, then lets go."""
-    import ctypes  # Windows only
-
-    ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
-    ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+def battery_floor() -> int:
+    """The person's battery floor (afk settings battery_floor), in percent. 0 turns it off."""
     try:
-        time.sleep(max(1, seconds))
+        return int((state.load().get("settings") or {}).get("battery_floor", DEFAULT_BATTERY_FLOOR))
+    except (TypeError, ValueError):
+        return DEFAULT_BATTERY_FLOOR
+
+
+def battery_low(floor: int = None) -> bool:
+    """True on battery power with the charge below the floor."""
+    floor = battery_floor() if floor is None else floor
+    if floor <= 0 or on_ac_power():
+        return False
+    level = battery_percent()
+    return level is not None and level < floor
+
+
+def keeper(seconds: int, lid: bool = False, floor: int = None, check_every: float = 60.0) -> str:
+    """Runs as its own process. Holds the computer awake for `seconds`, and lets go
+    early if the battery drops below the floor. Returns why it stopped."""
+    deadline = time.time() + max(1, seconds)
+    child = None
+    why = "timer"
+    if SYSTEM == "Windows":
+        import ctypes  # Windows only
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    else:
+        cmd = _inhibitor(seconds, lid, os.getpid())
+        if not cmd:
+            return "no keep-awake tool"
+        child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        while time.time() < deadline:
+            if child is not None and child.poll() is not None:
+                why = "the system tool exited"
+                break
+            if battery_low(floor):
+                why = "battery low"
+                state.log(f"keeper: battery below {battery_floor() if floor is None else floor}%, letting the computer sleep")
+                break
+            time.sleep(min(check_every, max(0.1, deadline - time.time())))
+    except SystemExit:
+        why = "stopped"
     finally:
-        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
-        if restore_lid:
-            lid_restore_windows()
+        if child is not None and child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        if SYSTEM == "Windows":
+            import ctypes
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+            if lid:
+                lid_restore_windows()
+    return why
 
 
-def start_hold(name: str, seconds: int, reason: str = "", lid: bool = False) -> dict:
+def start_hold(name: str, seconds: int, reason: str = "", lid: bool = False, floor: int = None) -> dict:
     stop_hold(name)
+    if battery_low(floor):
+        return {"ok": False, "why": f"The battery is below {battery_floor() if floor is None else floor}% and not "
+                                    "charging, so afk is letting the computer sleep. Plug it in, or use away mode "
+                                    "(afk settings battery_floor 0 turns this check off)."}
     cmd = keeper_command(seconds, lid=lid)
+    if cmd and floor is not None:
+        cmd += ["--floor", str(int(floor))]
     if not cmd:
         return {"ok": False, "why": f"Keeping this {SYSTEM} computer awake isn't supported here "
                                     "(on Linux it needs systemd-inhibit)."}
@@ -148,6 +231,8 @@ def start_hold(name: str, seconds: int, reason: str = "", lid: bool = False) -> 
         pid = spawn_detached(cmd)
     except OSError as e:
         return {"ok": False, "why": f"Couldn't start the keep-awake helper: {e}"}
+    if dry_run():
+        return {"ok": True, "pid": 0, "until": time.time() + seconds}
     hold = {"pid": pid, "until": time.time() + seconds, "reason": reason, "lid": lid}
     state.update(lambda d: d.setdefault("holds", {}).__setitem__(name, hold))
     state.log(f"hold {name} started for {seconds}s ({reason})")
@@ -178,6 +263,9 @@ def active_holds() -> dict:
 # ---------------------------------------------------------------- lock screen
 
 def lock_screen() -> dict:
+    if dry_run():
+        _would({"Darwin": "pmset displaysleepnow", "Windows": "rundll32.exe user32.dll,LockWorkStation"}.get(SYSTEM, "loginctl lock-session"))
+        return {"ok": True}
     if SYSTEM == "Darwin":
         # Turns the display off. With "Require password immediately" on (the
         # default on recent macOS), this locks the Mac.
@@ -226,6 +314,42 @@ def on_ac_power() -> bool:
     return True
 
 
+def parse_pmset_percent(text: str):
+    m = re.search(r"(\d{1,3})%", text or "")
+    return int(m.group(1)) if m else None
+
+
+def battery_percent():
+    """The battery's charge in percent, or None when there's no battery or it can't be read."""
+    if SYSTEM == "Darwin":
+        out = _run(["pmset", "-g", "batt"])
+        return parse_pmset_percent(out) if "Battery" in out else None
+    if SYSTEM == "Linux":
+        base = "/sys/class/power_supply"
+        try:
+            for name in sorted(os.listdir(base)):
+                if name.startswith("BAT"):
+                    with open(os.path.join(base, name, "capacity")) as f:
+                        return int(f.read().strip())
+        except (OSError, ValueError):
+            return None
+        return None
+    if SYSTEM == "Windows":
+        try:
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("ACLineStatus", ctypes.c_byte), ("BatteryFlag", ctypes.c_byte),
+                            ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_byte),
+                            ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+            st = Status()
+            ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st))
+            return None if st.BatteryLifePercent == 255 else int(st.BatteryLifePercent)
+        except Exception:
+            return None
+    return None
+
+
 def mac_external_displays() -> int:
     if SYSTEM != "Darwin":
         return 0
@@ -252,6 +376,9 @@ def lid_allow_windows() -> dict:
     current = parse_powercfg_ac(_run(["powercfg", "/q", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION"]))
     if current is None:
         return {"ok": False, "why": "Couldn't read the lid setting from powercfg."}
+    if dry_run():
+        _would("powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0")
+        return {"ok": True, "original": current}
     data = state.load()
     if "lid_windows_original" not in data:
         state.update(lambda d: d.__setitem__("lid_windows_original", current))
@@ -321,21 +448,39 @@ def lid_start(hours: float, allow_battery: bool = False) -> dict:
     return {**plan, **hold}
 
 
+def mac_restore_script(seconds: int, allow_battery: bool, floor: int = None, pmset: str = None, every: float = 15) -> str:
+    """The root timer that turns lid-close sleep back on. It switches it back after
+    the time chosen, as soon as the Mac is unplugged (unless battery was allowed),
+    and whenever the battery drops below the floor."""
+    pm = shlex.quote(pmset or PMSET)
+    floor = battery_floor() if floor is None else floor
+    unplugged = "" if allow_battery else f'{pm} -g batt | grep -q "AC Power" || break; '
+    return (f"end=$(( $(date +%s) + {int(seconds)} )); "
+            f'while [ "$(date +%s)" -lt "$end" ]; do '
+            f"{unplugged}"
+            f'p=$({pm} -g batt | grep -Eo "[0-9]+%" | head -n1 | tr -d %); '
+            f'if [ -n "$p" ] && [ "$p" -lt {int(floor)} ] && ! {pm} -g batt | grep -q "AC Power"; then break; fi; '
+            f"sleep {every:g}; done; {pm} -a disablesleep 0")
+
+
 def mac_force(hours: float, allow_battery: bool) -> dict:
     """Run through sudo. Stops sleep on lid close, and arms a root timer that undoes it."""
     if SYSTEM != "Darwin":
         return {"ok": False, "why": "mac-force is only for macOS."}
-    if os.geteuid() != 0:
+    if os.geteuid() != 0 and not dry_run():
         return {"ok": False, "why": "Run this with sudo."}
     if not on_ac_power() and not allow_battery:
         return {"ok": False, "why": "On battery. Add --allow-battery only if you accept the heat risk."}
     seconds = max(60, int(hours * 3600))
-    subprocess.run(["pmset", "-a", "disablesleep", "1"], check=False)
-    restore = ["/bin/sh", "-c", f"sleep {seconds}; /usr/bin/pmset -a disablesleep 0"]
-    pid = spawn_detached(restore)
-    record = {"pid": pid, "until": time.time() + seconds}
-    state.update(lambda d: d.__setitem__("mac_force", record))
-    state.log(f"mac-force on for {seconds}s; restore timer pid {pid}")
+    if dry_run():
+        _would([PMSET, "-a", "disablesleep", "1"])
+    else:
+        subprocess.run([PMSET, "-a", "disablesleep", "1"], check=False)
+    pid = spawn_detached(["/bin/sh", "-c", mac_restore_script(seconds, allow_battery)])
+    record = {"pid": pid, "until": time.time() + seconds, "allow_battery": bool(allow_battery)}
+    if not dry_run():
+        state.update(lambda d: d.__setitem__("mac_force", record))
+        state.log(f"mac-force on for {seconds}s; restore timer pid {pid}")
     return {"ok": True, **record}
 
 
@@ -345,7 +490,7 @@ def mac_force_restore() -> dict:
     if os.geteuid() != 0:
         return {"ok": False, "why": "Run this with sudo.",
                 "command": f'sudo "{sys.executable}" "{ENTRY}" lid mac-restore'}
-    subprocess.run(["pmset", "-a", "disablesleep", "0"], check=False)
+    subprocess.run([PMSET, "-a", "disablesleep", "0"], check=False)
     record = state.load().get("mac_force") or {}
     if record.get("pid") and pid_alive(int(record["pid"])):
         try:
