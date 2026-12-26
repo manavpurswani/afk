@@ -111,12 +111,14 @@ def make_repo(with_remote=False):
 
 class RedactTests(unittest.TestCase):
     def test_masks_common_secrets(self):
+        # Invented values, put together at run time so the file holds no key-shaped literal.
+        abc = "abcdefghijklmnopqrstuvwxyz"
         samples = [
-            "export STRIPE_SECRET_KEY=sk_live_abcdefghijklmnop",
-            "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'",
+            "export STRIPE_SECRET_KEY=" + "sk_" + "live_" + abc[:16],
+            "curl -H 'Authorization: Bearer " + abc + "'",
             "git clone https://user:hunter2hunter2@github.com/x/y",
-            "token ghp_abcdefghijklmnopqrstuvwxyz0123",
-            "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz",
+            "token " + "ghp" + "_" + abc + "0123",
+            "OPENAI_API_KEY=" + "sk-" + "proj-" + abc,
         ]
         for text in samples:
             masked = redact.mask(text)
@@ -153,7 +155,7 @@ class EnvTests(unittest.TestCase):
     def test_names_only_and_live_flag(self):
         d = tempfile.mkdtemp()
         with open(os.path.join(d, ".env"), "w") as f:
-            f.write("STRIPE_KEY=sk_live_1234567890abcdef\nDB_URL=postgres://localhost/dev\nEMPTY=\n# comment\nexport PROD_TOKEN=abc123\n")
+            f.write("STRIPE_KEY=" + "sk_" + "live_" + "1234567890abcdef\nDB_URL=postgres://localhost/dev\nEMPTY=\n# comment\nexport PROD_TOKEN=abc123\n")
         with open(os.path.join(d, ".env.example"), "w") as f:
             f.write("SHOULD_NOT_APPEAR=1\n")
         found = envfiles.scan(d)
@@ -291,7 +293,7 @@ class GitTests(Isolated):
     def test_away_refuses_secrets_and_env_files(self):
         root, repo = make_repo(with_remote=True)
         with open(os.path.join(repo, "config.py"), "w") as f:
-            f.write("API_KEY = 'sk-proj-abcdefghijklmnopqrstuvwxyz123'\n")
+            f.write("API_KEY = '" + "sk-" + "proj-" + "abcdefghijklmnopqrstuvwxyz123'\n")
         made = gitops.make_away_branch(repo, "notes", "afk/s")
         self.assertFalse(made["ok"])
         self.assertTrue(any("config.py" in h for h in made["hits"]))
