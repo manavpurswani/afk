@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.1 (2026-12-27)
+
+- Windows: the hooks find Python as `python3`, `python` or the `py` launcher,
+  which is all a default python.org install puts on PATH. Claude Code runs
+  plugin hooks with Git Bash; `afk doctor` now says when it's missing, and a
+  permission hook that can't run no longer blocks the request.
+- Phone approvals: the PowerShell and cmd forms of recursive deletes,
+  elevation, disk writes and execution-policy changes are held for you, like
+  their Unix forms.
+- `--hours` must be between 0.1 and 24, and times past today say the day
+  ("until tomorrow 02:01"). Before, `--hours 500` said "until 02:01".
+- `afk help` works.
+- CI runs the hook commands exactly as written through sh, Git Bash and
+  PowerShell 5.1 and 7.
+- afk keeps the `.codex-plugin/plugin.json` layout on purpose: with the newer
+  root `plugin.json`, Codex 0.146 to 0.174 load none of its hooks.
+
 ## 0.2.0 (2026-12-26)
 
 **Codex**
