@@ -27,7 +27,30 @@ def say(text=""):
 
 
 def _until(ts):
-    return time.strftime("%H:%M", time.localtime(ts)) if ts else "?"
+    if not ts:
+        return "?"
+    when, today = time.localtime(ts), time.localtime()
+    clock = time.strftime("%H:%M", when)
+    if when.tm_yday == today.tm_yday and when.tm_year == today.tm_year:
+        return clock
+    tomorrow = time.localtime(time.time() + 86400)
+    if when.tm_yday == tomorrow.tm_yday and when.tm_year == tomorrow.tm_year:
+        return "tomorrow " + clock
+    return time.strftime("%a %d %b ", when) + clock
+
+
+MAX_HOURS = 24
+
+
+def _hours(text):
+    """--hours: a number of hours above 0 and at most a day."""
+    try:
+        value = float(str(text).strip().rstrip("h"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' isn't a number of hours (for example 2 or 0.5)")
+    if not 0 < value <= MAX_HOURS:
+        raise argparse.ArgumentTypeError(f"pick between a few minutes (0.1) and {MAX_HOURS} hours, not {text}")
+    return value
 
 
 # ---------------------------------------------------------------- commands
@@ -454,6 +477,18 @@ def cmd_settings(args):
     return 0
 
 
+def git_bash() -> bool:
+    """Windows: whether Claude Code can find Git Bash, which it runs shell hooks with."""
+    if os.environ.get("CLAUDE_CODE_GIT_BASH_PATH"):
+        return os.path.exists(os.environ["CLAUDE_CODE_GIT_BASH_PATH"])
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA")):
+        for rel in (("Git", "bin", "bash.exe"), ("Programs", "Git", "bin", "bash.exe")):
+            if base and os.path.exists(os.path.join(base, *rel)):
+                return True
+    git = shutil.which("git")
+    return bool(git and os.path.exists(os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "bash.exe")))
+
+
 def cmd_doctor(args):
     system = {"Darwin": "macOS", "Windows": "Windows", "Linux": "Linux"}.get(power.SYSTEM, power.SYSTEM)
     say(f"afk {__version__} on {system}, Python {sys.version.split()[0]}")
@@ -503,6 +538,10 @@ def cmd_doctor(args):
             continue
         if agent in seen:
             say(f"  {label:17} ran {_ago(time.time() - seen[agent])} ago")
+        elif agent == "claude" and power.SYSTEM == "Windows" and not git_bash():
+            say(f"  {label:17} not seen yet. On Windows, Claude Code runs hooks with Git Bash, which isn't")
+            say(f"  {'':17} installed. Install Git for Windows (git-scm.com), then restart Claude Code.")
+            nxt.append("install Git for Windows so Claude Code can run afk's hooks")
         elif agent == "claude":
             say(f"  {label:17} not seen yet. After installing the plugin, restart Claude Code.")
         else:
@@ -547,7 +586,7 @@ def build_parser():
     sub.add_parser("status", help="what afk is doing right now").set_defaults(fn=cmd_status)
 
     s = sub.add_parser("stay", help="keep the computer awake (optionally lock the screen)")
-    s.add_argument("--hours", type=float, default=4)
+    s.add_argument("--hours", type=_hours, default=4)
     s.add_argument("--lock", action="store_true")
     s.set_defaults(fn=cmd_stay)
 
@@ -555,7 +594,7 @@ def build_parser():
 
     s = sub.add_parser("lid", help="keep working with the lid closed")
     s.add_argument("action", nargs="?", default="start", choices=["start", "plan", "mac-force", "mac-restore"])
-    s.add_argument("--hours", type=float, default=2)
+    s.add_argument("--hours", type=_hours, default=2)
     s.add_argument("--allow-battery", action="store_true")
     s.set_defaults(fn=cmd_lid)
 
@@ -634,6 +673,8 @@ def main(argv=None):
     if argv[:1] == ["_detach-wait"]:
         sessions.detach_wait(argv[1])
         return 0
+    if argv[:1] == ["help"]:
+        argv = (argv[1:2] or []) + ["--help"]
     if not argv:
         cmd_status(None)
         say("")

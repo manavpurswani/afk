@@ -152,6 +152,14 @@ _RISKY_COMMANDS = [
     (re.compile(r"\bchmod\s+(-R\s+)?[0-7]?777\b|\bchown\s+-R\b"), "change file permissions widely"),
     (re.compile(r"\b(gh\s+repo\s+(delete|edit\s[^;&|]*--visibility)|gh\s+secret\s|gh\s+release\s+delete|npm\s+publish|twine\s+upload|cargo\s+publish)\b"),
      "publish, delete or change something on GitHub or a package registry"),
+    # Windows: PowerShell and cmd forms of the same things.
+    (re.compile(r"\b(Remove-Item|ri|rm|rmdir|rd|del|erase)\b[^;&|]*\s-(Recurse|r)\b|\b(rmdir|rd|del|erase)\s+(/\w\s+)*/s\b", re.I),
+     "delete files recursively"),
+    (re.compile(r"\bStart-Process\b[^;&|]*-Verb\s+RunAs\b|\brunas\s+/user", re.I), "run something as administrator"),
+    (re.compile(r"\b(Format-Volume|Clear-Disk|Remove-Partition|Initialize-Disk)\b|\bdiskpart\b", re.I),
+     "write to a disk directly"),
+    (re.compile(r"\bSet-ExecutionPolicy\b[^;&|]*\b(Unrestricted|Bypass)\b|\bicacls\b[^;&|]*\b(Everyone|\*S-1-1-0):\(?F", re.I),
+     "change file permissions widely"),
 ]
 # Files whose change can leak a secret, change CI, or change what the agent itself is allowed to do.
 _RISKY_PATH = re.compile(
@@ -190,7 +198,7 @@ def risky(payload: dict) -> str:
         for pattern, why in _RISKY_COMMANDS:
             if pattern.search(text):
                 return why
-        if tool not in ("Bash", "shell", "exec_command") and _RISKY_PATH.search(text):
+        if tool not in ("Bash", "PowerShell", "shell", "exec_command") and _RISKY_PATH.search(text):
             return "change secrets, CI or the agent's own settings"
     return ""
 

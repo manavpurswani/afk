@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent codex --from plugin",
-            "commandWindows": "python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook session-start --agent codex --from plugin",
+            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent codex --from plugin || py -3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent codex --from plugin",
+            "commandWindows": "if (Get-Command py -ErrorAction SilentlyContinue) { py -3 -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook session-start --agent codex --from plugin } else { python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook session-start --agent codex --from plugin }",
             "timeout": 10
           }
         ]
@@ -18,8 +18,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent codex --from plugin",
-            "commandWindows": "python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook prompt --agent codex --from plugin",
+            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent codex --from plugin || py -3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent codex --from plugin",
+            "commandWindows": "if (Get-Command py -ErrorAction SilentlyContinue) { py -3 -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook prompt --agent codex --from plugin } else { python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook prompt --agent codex --from plugin }",
             "timeout": 10
           }
         ]
@@ -30,8 +30,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent codex --from plugin",
-            "commandWindows": "python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook stop --agent codex --from plugin",
+            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent codex --from plugin || py -3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent codex --from plugin",
+            "commandWindows": "if (Get-Command py -ErrorAction SilentlyContinue) { py -3 -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook stop --agent codex --from plugin } else { python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook stop --agent codex --from plugin }",
             "timeout": 30
           }
         ]
@@ -42,8 +42,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent codex --from plugin",
-            "commandWindows": "python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook session-end --agent codex --from plugin",
+            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent codex --from plugin || py -3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent codex --from plugin",
+            "commandWindows": "if (Get-Command py -ErrorAction SilentlyContinue) { py -3 -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook session-end --agent codex --from plugin } else { python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook session-end --agent codex --from plugin }",
             "timeout": 3
           }
         ]
@@ -54,8 +54,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent codex --from plugin",
-            "commandWindows": "python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook permission --agent codex --from plugin",
+            "command": "python3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent codex --from plugin || python -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent codex --from plugin || py -3 -I \"${PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent codex --from plugin",
+            "commandWindows": "if (Get-Command py -ErrorAction SilentlyContinue) { py -3 -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook permission --agent codex --from plugin } else { python -I \"${PLUGIN_ROOT}\\skills\\afk\\scripts\\afk.py\" hook permission --agent codex --from plugin }",
             "timeout": 600
           }
         ]

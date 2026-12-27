@@ -179,9 +179,13 @@ agent does see your API key and `AFK_ENV_FILE`, so use test keys.
   forced not to, which needs your password. afk prints the one command and
   undoes it by itself. On battery it says no, because a closed laptop working
   in a bag can overheat.
-- **Windows:** use `python` if `python3` isn't found. Closed-lid mode changes
-  your plan's "lid close" action while plugged in, and puts it back.
-- **Linux:** keep-awake and closed-lid mode need `systemd-inhibit`. **Over
+- **Windows:** the hooks find Python as `python3`, `python` or the `py`
+  launcher. Claude Code runs plugin hooks with Git Bash, so install Git for
+  Windows if you haven't; without it afk's hooks don't run (`afk doctor` tells
+  you), though nothing else breaks. Closed-lid mode changes your plan's "lid
+  close" action while plugged in, and puts it back.
+- **Linux:** keep-awake and closed-lid mode need `systemd-inhibit`, which in
+  turn needs systemd-logind; containers and WSL without systemd don't have it. **Over
   SSH**, the agent ends when the connection drops unless it runs in tmux or
   screen: `afk detach` moves it there for you (or into Claude Code's
   background service). A server that never sleeps needs nothing else.

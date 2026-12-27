@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent claude",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent claude || py -3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-start --agent claude",
             "timeout": 15
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent claude",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent claude || py -3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook prompt --agent claude",
             "timeout": 10
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent claude",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent claude || py -3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook stop --agent claude",
             "timeout": 30
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent claude",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent claude || py -3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook session-end --agent claude",
             "timeout": 2
           }
         ]
@@ -50,8 +50,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent claude",
-            "timeout": 600
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent claude || python -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent claude || py -3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/afk/scripts/afk.py\" hook permission --agent claude",
+            "timeout": 600,
+            "onFailure": "continue"
           }
         ]
       }

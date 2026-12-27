@@ -95,7 +95,7 @@ name.
 
 | Situation | Do this |
 |---|---|
-| Computer stays on, lid open | `afk stay --hours <h>`, plus `--lock` if they want the screen locked for privacy. |
+| Computer stays on, lid open | `afk stay --hours <h>` (up to 24), plus `--lock` if they want the screen locked for privacy. |
 | Closing the lid | `afk lid --hours <h>`. It decides per computer. Plugged-in Windows and Linux are handled directly. A plugged-in Mac with an external screen is handled directly. A Mac without one needs their admin password: give them the `sudo` command it prints, and say it switches back by itself after the time they chose. On battery it refuses by default; offer **away** instead. Only if they insist after hearing about the heat risk, rerun with `--allow-battery`. |
 | Closing the editor | In a Claude Code terminal session, the simplest is for them to type `/background` (or `/bg`): Claude Code's own background service takes the conversation, and `claude agents` shows it later. Otherwise run `afk detach`. It waits for the editor's session to end, then reopens the same conversation in Claude Code's background service (`claude --bg`), or for Codex in a tmux or screen session (a separate window on Windows), with a prompt to carry on. Combine it with `stay` or `lid`: a background session pauses while the computer sleeps and stops if it shuts down. If it says it couldn't find the running agent, give them the command it prints to run themselves after closing the editor. |
 | Computer will be off (shutdown, travel, low battery) | **away**, below. |
