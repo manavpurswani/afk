@@ -222,6 +222,10 @@ hooks/                         Claude Code and Codex hooks
 tests/                         python3 -m unittest discover -s tests
 ```
 
+afk keeps Codex's `.codex-plugin/plugin.json` layout instead of the newer root
+`plugin.json`. With a root manifest, Codex 0.146 to 0.174 load none of afk's
+hooks; the current layout works on every Codex version that supports plugins.
+
 ## License
 
 MIT

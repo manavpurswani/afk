@@ -46,6 +46,16 @@ os.environ.update({
 power.PMSET = os.path.join(FAKEBIN, "pmset")
 
 
+def read_text(path, mode="r", **kwargs):
+    with open(path, mode, **kwargs) as f:
+        return f.read()
+
+
+def load_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 def fake_calls() -> list:
     try:
         with open(FAKE_LOG) as f:
@@ -280,7 +290,7 @@ class GitTests(Isolated):
         made = gitops.make_away_branch(repo, "# Handoff\nKeep going.\n", "afk/test")
         self.assertTrue(made["ok"], made)
         self.assertEqual(gitops.current_branch(repo), "main")
-        self.assertIn("half done", open(os.path.join(repo, "app.txt")).read())
+        self.assertIn("half done", read_text(os.path.join(repo, "app.txt")))
         show = subprocess.run(["git", "show", "afk/test:AFK_HANDOFF.md"], cwd=repo, capture_output=True, text=True).stdout
         self.assertIn("Keep going", show)
         self.assertFalse(os.path.exists(os.path.join(repo, "AFK_HANDOFF.md")))
@@ -355,6 +365,7 @@ class RemoteTests(Isolated):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
 
     def setUp(self):
         super().setUp()
@@ -611,7 +622,7 @@ class PowerTests(Isolated):
         start = time.time()
         subprocess.run(["/bin/sh", "-c", script], env=env, timeout=20, check=True)
         self.assertLess(time.time() - start, 5)  # left at once: unplugged
-        self.assertEqual(open(flag).read().strip(), "0")
+        self.assertEqual(read_text(flag).strip(), "0")
 
     @unittest.skipIf(platform.system() == "Windows", "the Mac timer is a POSIX shell script")
     def test_mac_timer_on_battery_allowed_stops_at_the_floor(self):
@@ -621,7 +632,7 @@ class PowerTests(Isolated):
         script = power.mac_restore_script(60, allow_battery=True, floor=20, every=0.2)
         env = dict(os.environ, AFK_FAKE_POWER="battery", AFK_FAKE_BATTERY="15")
         subprocess.run(["/bin/sh", "-c", script], env=env, timeout=20, check=True)
-        self.assertEqual(open(flag).read().strip(), "0")
+        self.assertEqual(read_text(flag).strip(), "0")
         # On AC with plenty of charge it waits for the timer.
         with open(flag, "w") as f:
             f.write("1\n")
@@ -629,7 +640,7 @@ class PowerTests(Isolated):
         start = time.time()
         subprocess.run(["/bin/sh", "-c", script], env=dict(os.environ, AFK_FAKE_POWER="ac"), timeout=20, check=True)
         self.assertGreaterEqual(time.time() - start, 1.0)  # date +%s counts whole seconds
-        self.assertEqual(open(flag).read().strip(), "0")
+        self.assertEqual(read_text(flag).strip(), "0")
 
     def test_dry_run_changes_nothing(self):
         # A log of its own: keepers left by other tests may still write to the shared one.
@@ -641,7 +652,7 @@ class PowerTests(Isolated):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("[dry run] would run:", proc.stdout)
         self.assertEqual(state.load().get("holds", {}), {})
-        self.assertFalse([c for c in open(log).read().splitlines()
+        self.assertFalse([c for c in read_text(log).splitlines()
                           if c.startswith(("caffeinate", "systemd-inhibit", "pmset displaysleepnow"))])
 
     def test_powercfg_parsing(self):
@@ -737,6 +748,7 @@ class SessionTests(Isolated):
 
     def test_back_cancels_a_detach_that_never_happened(self):
         dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(dummy.wait)
         self.addCleanup(dummy.kill)
         state.update(lambda d: d.setdefault("sessions", {}).__setitem__(
             "s-back", {"session_id": "s-back", "agent": "codex", "cwd": ROOT, "pid": dummy.pid, "started": time.time()}))
@@ -853,7 +865,7 @@ class AwayTests(Isolated):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("Started on Codex Cloud", proc.stdout)
         time.sleep(0.5)
-        args = open(argfile).read().splitlines()
+        args = read_text(argfile).splitlines()
         self.assertEqual(args[:2], ["exec", "--cloud"])
         self.assertIn("git checkout afk/cloud", "\n".join(args))
         # A Codex that can't: the paste-in prompt, as before.
@@ -872,7 +884,7 @@ class AwayTests(Isolated):
         for _ in range(2):  # twice: must not duplicate
             subprocess.run([sys.executable, "-I", SCRIPT, "setup", "codex", "--write"], env=env, check=True,
                            capture_output=True)
-        data = json.load(open(os.path.join(codex_home, "hooks.json")))
+        data = load_json(os.path.join(codex_home, "hooks.json"))
         stop = data["hooks"]["Stop"]
         self.assertEqual(len(stop), 2)
         self.assertEqual(stop[0]["hooks"][0]["command"], "mine")
@@ -889,7 +901,7 @@ class AwayTests(Isolated):
         for extra in ([], ["--remove"]):
             subprocess.run([sys.executable, "-I", SCRIPT, "setup", "codex", "--write", *extra], check=True,
                            capture_output=True, env=dict(os.environ))
-        data = json.load(open(os.path.join(codex_home, "hooks.json")))
+        data = load_json(os.path.join(codex_home, "hooks.json"))
         self.assertEqual(data, {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}})
         os.remove(os.path.join(codex_home, "hooks.json"))
 
@@ -917,12 +929,16 @@ class AwayTests(Isolated):
 
 class ManifestTests(unittest.TestCase):
     def test_manifests_parse_and_agree(self):
-        claude = json.load(open(os.path.join(ROOT, ".claude-plugin", "plugin.json")))
-        codex = json.load(open(os.path.join(ROOT, ".codex-plugin", "plugin.json")))
-        json.load(open(os.path.join(ROOT, ".claude-plugin", "marketplace.json")))
-        json.load(open(os.path.join(ROOT, ".agents", "plugins", "marketplace.json")))
-        hooks_file = json.load(open(os.path.join(ROOT, "hooks", "claude-hooks.json")))
-        codex_hooks = json.load(open(os.path.join(ROOT, codex["hooks"])))
+        # No root plugin.json on purpose. Tested with Codex 0.146 to 0.180 (2026-12-27): with a root
+        # Agent Plugins manifest, Codex 0.146-0.174 load none of afk's hooks, and with hooks under its
+        # extensions.com.openai only 0.175+ load them. .codex-plugin/plugin.json works on all of them.
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "plugin.json")))
+        claude = load_json(os.path.join(ROOT, ".claude-plugin", "plugin.json"))
+        codex = load_json(os.path.join(ROOT, ".codex-plugin", "plugin.json"))
+        load_json(os.path.join(ROOT, ".claude-plugin", "marketplace.json"))
+        load_json(os.path.join(ROOT, ".agents", "plugins", "marketplace.json"))
+        hooks_file = load_json(os.path.join(ROOT, "hooks", "claude-hooks.json"))
+        codex_hooks = load_json(os.path.join(ROOT, codex["hooks"]))
         self.assertEqual(claude["version"], codex["version"])
         self.assertIn("PermissionRequest", hooks_file["hooks"])
         # Claude and Codex hooks cover the same events; Codex's say who they're for and where they came from.
@@ -938,7 +954,7 @@ class ManifestTests(unittest.TestCase):
         self.assertLessEqual(len(codex["interface"]["shortDescription"]), 30)
 
     def test_skill_description_fits_the_standard(self):
-        text = open(os.path.join(ROOT, "skills", "afk", "SKILL.md"), encoding="utf-8").read()
+        text = read_text(os.path.join(ROOT, "skills", "afk", "SKILL.md"), encoding="utf-8")
         desc = [l for l in text.splitlines() if l.startswith("description:")][0][len("description:"):].strip()
         self.assertLessEqual(len(desc), 1024)
 

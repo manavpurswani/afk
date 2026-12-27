@@ -64,15 +64,27 @@ def spawn_detached(cmd: list) -> int:
     if dry_run():
         _would(cmd)
         return 0
+    if SYSTEM != "Windows":
+        # Start it from a short-lived shell, so it belongs to init rather than to this process: it
+        # never lingers as this process's zombie, and Python has no child to warn about.
+        kwargs = _detach_kwargs()
+        kwargs["stdout"] = subprocess.PIPE
+        out = subprocess.run(["/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 & echo $!', "afk-spawn", *cmd],
+                             text=True, timeout=30, **kwargs).stdout.strip()
+        if not out.isdigit():
+            raise OSError(f"couldn't start {cmd[0]}")
+        return int(out)
     try:
         proc = subprocess.Popen(cmd, **_detach_kwargs())
     except OSError:
-        if SYSTEM != "Windows":
-            raise
         # Some Windows job objects refuse breakaway; try again without it.
         kwargs = _detach_kwargs()
         kwargs["creationflags"] &= ~getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
         proc = subprocess.Popen(cmd, **kwargs)
+    # Windows has no zombies. Tell Popen it doesn't own the process, so it doesn't warn that
+    # the process is still running when this short-lived command exits.
+    if hasattr(proc, "_child_created"):
+        proc._child_created = False
     return proc.pid
 
 
